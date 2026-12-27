@@ -25,7 +25,8 @@ from pathlib import Path
 import numpy as np
 
 from ..core.rally import DRIVE_KINDS, GROUPS, LINES, MODELS, livery_of
-from .ir_objects import box, collider, game_mesh, quad_mesh, quat, template, unique_ids, yaw_quat
+from .game_assets import STONES
+from .ir_objects import box, collider, game_mesh, quad_mesh, quat, template, unique_ids, yaw_quat, yaw_quats
 from .rally import TENT_LEG, TENT_SCALE, SideRoads, Track, Where, drive_place, in_buildings, place
 from .roadside import (
     BARBED_GAP,
@@ -38,6 +39,7 @@ from .roadside import (
     piece_transform,
     tape_lines,
 )
+from .scenery import _tilt
 
 PROPS = "/Game/Props/RallyProps/"
 SIGNS = PROPS + "Signs/"
@@ -168,7 +170,193 @@ PIECES: dict[str, Piece] = {
         BARRIER.mesh, (0.0, BARRIER.seg, 0.0, BARRIER.height, -BARRIER.thick / 2, BARRIER.thick / 2), "barrier_metal",
         "x", solid=(BARRIER.shape_class, BARRIER.wall),
     ),
+    # rural French assets (measured with acr-ref mesh-uv; template frame: x = UE X, y = UE Z, z = UE Y)
+    "bus_stop": Piece(
+        "/Game/Props/AlsaceProps/FraSavBusstopA/SM_FraSavBusstopA",
+        (-2.4, 2.4, -0.5, 3.2, -1.5, 1.5), "rally_white", "y", solid=("sStone", "PM_WallRock"),
+    ),
+    "wayside_cross": Piece(
+        "/Game/Props/AlsaceProps/HolycrossE/SM_HolycrossE",
+        (-1.2, 1.2, -0.1, 4.5, -0.9, 0.9), "rally_white", "y", solid=("sStone", "PM_WallRock"),
+    ),
+    "straw_stack": Piece(
+        "/Game/Props/Misc/StackOfStraws/SM_StrawsStack",
+        (-2.2, 2.2, 0.0, 2.3, -2.2, 2.2), "rally_hay", "y", solid=("sHaybail", HAY), tilt=True,
+    ),
 }  # fmt: skip
+
+
+def _rural() -> dict[str, Piece]:
+    """French rural props and road signs of core.rally.MODELS, by name()."""
+    fr = "/Game/Props/FranceTrafficSigns/"
+    return {
+        # Power poles (Alsace / Wales)
+        "power_pole_wood_low": Piece(
+            "/Game/Props/AlsaceProps/FraMunPylonA/SM_FraMunPylonA",
+            (-0.15, 0.15, 0.0, 6.3, -0.15, 0.15), "rally_wood", "y",
+            solid=("sLogWood", "PM_WallWoodTreeTrunks"), round=True,
+        ),
+        "power_pole_tall": Piece(
+            "/Game/Props/AlsaceProps/FraMunPylonB/SM_FraMunPylonB",
+            (-0.25, 0.25, 0.0, 10.1, -0.25, 0.25), "rally_white", "y",
+            solid=("sStone", "PM_WallRock"), round=True,
+        ),
+        "power_pole_arm": Piece(
+            "/Game/Props/AlsaceProps/FraMunPylonC/SM_FraMunPylonC",
+            (-0.18, 0.18, 0.0, 9.5, -0.18, 0.18), "rally_white", "y",
+            solid=("sStone", "PM_WallRock"), round=True,
+        ),
+        "power_pole_wales": Piece(
+            "/Game/Props/WalesProps/WalHafPylonA/SM_WalHafPylonA",
+            (-0.2, 0.2, -0.6, 7.0, -0.2, 0.2), "rally_wood", "y",
+            solid=("sLogWood", "PM_WallWoodTreeTrunks"), round=True,
+        ),
+        # Curve markers (J1 / J4)
+        "curve_marker_j1": Piece(fr + "SM_TrafficSignFraCurveMarkerA", (-0.2, 0.2, -0.2, 1.0, -0.05, 0.05), "rally_white", loose=True),
+        "curve_marker_j4_single": Piece(fr + "SM_TrafficSignFraCurveMarkerB2", (-0.15, 0.2, 0.0, 1.2, -0.2, 0.2), "rally_white", tilt=True, loose=True),
+        "curve_marker_j4_angle": Piece(fr + "SM_TrafficSignFraCurveMarkerC", (-0.5, 0.4, -0.2, 1.0, -0.4, 0.5), "rally_white", loose=True),
+        "curve_marker_j4_tall": Piece(fr + "SM_TrafficSignFraCurveMarkerC1", (-0.4, 0.4, 0.0, 1.9, -0.4, 0.4), "rally_white", tilt=True, loose=True),
+        "curve_marker_j4_wide": Piece(fr + "SM_TrafficSignFraCurveMarkerD", (-0.6, 0.6, -0.2, 1.0, -0.05, 0.05), "rally_white", loose=True),
+        # Key French traffic signs
+        "french_sign_left_turn": Piece(fr + "SM_TrafficSignFraLeftTurnA", (-0.4, 0.4, -0.5, 2.8, -0.05, 0.05), "rally_sign", loose=True),
+        "french_sign_right_turn": Piece(fr + "SM_TrafficSignFraRightTurnA", (-0.4, 0.4, 0.0, 2.4, -0.05, 0.05), "rally_sign", loose=True),
+        "french_sign_double_bend": Piece(fr + "SM_TrafficSignFraDoublebendLeftA", (-0.5, 0.5, -0.5, 2.9, -0.1, 0.1), "rally_sign", loose=True),
+        "french_sign_narrow_road": Piece(fr + "SM_TrafficSignFraNarrowRoadA", (-0.4, 0.4, -0.5, 2.9, -0.1, 0.1), "rally_sign", loose=True),
+        "french_sign_crossroads": Piece(fr + "SM_TrafficSignFraCrossRoadsA", (-0.4, 0.4, -0.5, 2.9, -0.05, 0.05), "rally_sign", loose=True),
+        "french_sign_danger": Piece(fr + "SM_TrafficSignFraDangerA", (-0.4, 0.4, -0.5, 2.9, -0.05, 0.05), "rally_sign", loose=True),
+        "french_sign_bump": Piece(fr + "SM_TrafficSignFraBump", (-0.5, 0.5, -0.5, 2.9, -0.05, 0.05), "rally_sign", loose=True),
+        "french_sign_slippery": Piece(fr + "SM_TrafficSignFraSlipperyRoadA", (-0.5, 0.4, -0.5, 2.9, -0.05, 0.05), "rally_sign", loose=True),
+        "french_sign_stop": Piece(fr + "SM_TrafficSignFraStop", (-0.5, 0.5, -0.5, 3.0, -0.1, 0.1), "rally_red", loose=True),
+        "french_sign_speed_30": Piece(fr + "SM_TrafficSignFraSpeedlimit30", (-0.5, 0.5, -0.5, 2.5, -0.1, 0.1), "rally_sign", loose=True),
+        "french_sign_speed_50": Piece(fr + "SM_TrafficSignFraSpeedlimit50", (-0.5, 0.5, -0.5, 3.0, -0.1, 0.1), "rally_sign", loose=True),
+        "french_sign_speed_70": Piece(fr + "SM_TrafficSignFraSpeedlimit70", (-0.5, 0.5, -0.5, 3.0, -0.05, 0.05), "rally_sign", loose=True),
+        "french_sign_mile_marker": Piece(
+            fr + "MileMarkerA/SM_MileMarkerA", (-0.2, 0.2, -0.3, 1.0, -0.05, 0.05), "rally_white", loose=True,
+            place=((0.2, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), 1.0),
+        ),
+        # Farm gates
+        "farm_gate_metal": Piece(
+            "/Game/Props/AlsaceProps/FarmGateA/SM_FarmGateA",
+            (0.0, 0.2, -0.1, 1.3, -2.3, 2.1), "barrier_metal", "x", solid=("sArmco", "PM_WallMetalGuardrail"),
+        ),
+        "farm_gate_wood": Piece(
+            "/Game/Props/AlsaceProps/RuralWoodenGate/SM_RuralWoodenGate",
+            (-2.4, 2.4, -0.6, 1.6, 0.0, 0.4), "rally_wood", "y", solid=("sLogWood", "PM_WallWoodTreeTrunks"),
+        ),
+        "farm_gate_alsace": Piece(
+            "/Game/Props/AlsaceProps/FraSavGateB/SM_FraSavGateB1",
+            (-1.15, 1.15, -0.1, 1.7, -0.1, 0.2), "rally_wood", "y", solid=("sLogWood", "PM_WallWoodTreeTrunks"),
+            place=((-1.05, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), 1.0),
+        ),
+        # Wood stacks
+        "wood_stack_small": Piece(
+            "/Game/Props/Dressing/FirewoodA/SM_FireWoodStackA1",
+            (-0.6, 0.6, 0.0, 1.9, -0.7, 0.6), "rally_wood", "y",
+            solid=("sLogWood", "PM_WallWoodTreeTrunks"), tilt=True,
+        ),
+        "wood_stack_wide": Piece(
+            "/Game/Props/Dressing/FirewoodA/SM_FireWoodStackA2",
+            (-1.6, 1.6, 0.0, 1.9, -0.7, 0.6), "rally_wood", "y",
+            solid=("sLogWood", "PM_WallWoodTreeTrunks"), tilt=True,
+            place=((-1.0, 0.0, 0.0), (0.0, 0.0, 0.0, 1.0), 1.0),
+        ),
+        # Farm trailers
+        "trailer_livestock": Piece(
+            "/Game/Props/AlsaceProps/LivestockTrailer/SM_LivestockTrailerB",
+            (-1.3, 1.3, 0.0, 2.5, -1.5, 3.1), "rally_white", "y", solid=("sMetalCar", BODY), tilt=True,
+        ),
+        "trailer_flatbed": Piece(
+            "/Game/Props/AlsaceProps/TrailerA/SM_TrailerA",
+            (-1.0, 1.0, 0.0, 2.2, -3.3, 3.9), "rally_wood", "y", solid=("sMetalCar", BODY), tilt=True,
+        ),
+        "trailer_tank": Piece(
+            "/Game/Props/AlsaceProps/TrailerTankA/SM_TrailerTankA",
+            (-1.9, 1.9, 0.0, 1.6, -0.9, 0.9), "rally_white", "x", solid=("sMetalCar", BODY), tilt=True,
+        ),
+    }  # fmt: skip
+
+
+PIECES |= _rural()
+
+# Free-placement bocage hedgerow bushes & airy coppice stems (organic ACR foliage, drive-through decor)
+BOCAGE_STEP = 2.2
+BOCAGE_AIRY_STEP = 3.2
+BOCAGE_SINK = 0.25
+BOCAGE_BUSHES: dict[str, tuple[str, float, float]] = {
+    # name -> (UE mesh path, native height m, half-radius m)
+    "Silverbirch04": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch04", 4.1, 2.8),
+    "SilverbirchWales07": ("/Game/Foliage/Trees/SilverbirchWales/SM_SilverbirchWales07", 1.7, 0.8),
+    "SilverbirchWales08": ("/Game/Foliage/Trees/SilverbirchWales/SM_SilverbirchWales08", 2.8, 1.1),
+    "Boxthorn01": ("/Game/Foliage/Trees/Boxthorn/SM_Boxthorn01", 3.5, 2.0),
+    "Boxthorn03": ("/Game/Foliage/Trees/Boxthorn/SM_Boxthorn03", 4.2, 4.3),
+    "Willow_04a": ("/Game/Foliage/GroundCover/Willow/SM_Willow_04a", 1.44, 0.8),
+    # Airy Normandy coppice stems & ivy-draped trunks (less leafy, daylight through trunks)
+    "BaretreeB02": ("/Game/Foliage/Trees/BaretreeB/SM_BaretreeB02", 12.0, 2.9),
+    "BaretreeB03": ("/Game/Foliage/Trees/BaretreeB/SM_BaretreeB03", 11.4, 1.5),
+    "Silverbirch11": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch11", 10.2, 2.5),
+    "BaretreeCreeper01": ("/Game/Foliage/Trees/BaretreeCreeper/SM_BaretreeCreeper01", 21.5, 4.8),
+}
+# Free-placement gravel / dirty apex cuts (on_surface drive-through decor)
+GRAVEL_MATERIAL = "/Game/Props/Rocks/MI_AlsaceGravelScatter"
+GRAVEL_PRESETS: dict[str, tuple[str, tuple[tuple[str, float, tuple[float, float]], ...], float, int]] = {
+    # model -> (material, ((stone_name, weight, (scale_lo, scale_hi)), ...), step_m, per_step)
+    "alsace_fine": (
+        "/Game/Props/Rocks/MI_AlsaceGravelScatter",
+        (
+            ("PebblesMerge_02", 0.45, (0.9, 1.5)),
+            ("PebblesMerge_00", 0.20, (0.85, 1.35)),
+            ("Stones_and_Pebbles_Pack_001", 0.20, (0.35, 0.80)),
+            ("Stones_and_Pebbles_Pack_004", 0.15, (0.35, 0.75)),
+        ),
+        0.45,
+        4,
+    ),
+    "alsace_coarse": (
+        "/Game/Props/Rocks/MI_AlsaceGravelScatter",
+        (
+            ("Stones_and_Pebbles_Pack_003", 0.30, (0.75, 1.45)),
+            ("Stones_and_Pebbles_Pack_006", 0.25, (0.75, 1.40)),
+            ("Stones_and_Pebbles_Pack_000", 0.20, (0.70, 1.35)),
+            ("PebblesMerge_02", 0.25, (1.1, 1.8)),
+        ),
+        0.50,
+        4,
+    ),
+    "light": (
+        "/Game/Props/Rocks/MI_GreLouGravelScatter",
+        (
+            ("PebblesMerge_02", 0.45, (0.95, 1.6)),
+            ("PebblesMerge_00", 0.20, (0.9, 1.4)),
+            ("Stones_and_Pebbles_Pack_001", 0.20, (0.4, 0.85)),
+            ("Stones_and_Pebbles_Pack_006", 0.15, (0.45, 0.9)),
+        ),
+        0.45,
+        4,
+    ),
+    "muddy": (
+        "/Game/Props/Rocks/MI_WalesGravelScatter",
+        (
+            ("PebblesMerge_02", 0.35, (1.0, 1.65)),
+            ("Stones_and_Pebbles_Pack_003", 0.25, (0.55, 1.15)),
+            ("Stones_and_Pebbles_Pack_006", 0.20, (0.5, 1.05)),
+            ("PebblesMerge_01", 0.20, (0.9, 1.5)),
+        ),
+        0.45,
+        5,
+    ),
+}
+# Free-placement power line (poles + catenary acr_strip cables)
+POWER_POLE_GAP = 45.0
+POWER_WIRE_TEXTURE = "render/power_wire.dds"
+POWER_WIRE_H = 0.045
+POWER_WIRE_REPEAT = 1.0
+POWER_LINE_MODELS: dict[str, tuple[str, tuple[tuple[float, float], ...]]] = {
+    # model -> (pole piece, ((lateral offset across line m, wire height m), ...))
+    "wood": ("power_pole_wood_low", ((-0.16, 6.20), (0.16, 5.80))),
+    "tall": ("power_pole_tall", ((-0.25, 9.84), (0.25, 9.84), (0.0, 9.34))),
+    "arm": ("power_pole_arm", ((-0.35, 9.30), (-0.95, 9.30))),
+    "wales": ("power_pole_wales", ((-0.20, 6.50), (0.20, 5.75))),
+}
 
 
 def _vehicles() -> dict[str, Piece]:
@@ -458,11 +646,11 @@ def _lying(yaw: float, g_e: float, g_n: float) -> list[float]:
     return np.round(quat(np.column_stack([x, up, np.cross(x, up)])), 6).tolist()
 
 
-def _poles(line: np.ndarray) -> np.ndarray:
-    """Where a tape's poles go (n, 2): at each of the line's points and every POLE_GAP m at most between them."""
+def _poles(line: np.ndarray, gap: float = POLE_GAP) -> np.ndarray:
+    """Where poles go (n, 2): at each of the line's points and every `gap` m at most between them."""
     pts = [line[:1]]
     for a, b in zip(line[:-1], line[1:]):
-        n = max(1, int(np.ceil(np.hypot(*(b - a)) / POLE_GAP)))
+        n = max(1, int(np.ceil(np.hypot(*(b - a)) / gap)))
         pts.append(a + (b - a) * (np.arange(1, n + 1) / n)[:, None])
     return np.vstack(pts)
 
@@ -718,6 +906,199 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
                 "transform": piece_transform(a, b, across, BARRIER.seg),
             })  # fmt: skip
 
+    for i, o in enumerate(objects):
+        if o["kind"] != "bocage_hedge":
+            continue
+        line = np.asarray(o["line"], float)[:, :2]
+        if len(line) < 2 or float(np.hypot(*np.diff(line, axis=0).T).sum()) < 0.2:
+            continue
+        model = o.get("model") or "dense"
+        airy = model == "airy"
+        at = _spaced(line, BOCAGE_AIRY_STEP if airy else BOCAGE_STEP)
+        if len(at) < 2:
+            at = line
+        pick = np.random.default_rng([seed, 0xB0CA, i])
+        tang = np.gradient(at, axis=0)
+        tn = np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
+        tang /= tn
+        norm = np.column_stack([-tang[:, 1], tang[:, 0]])
+        jit = 0.45 if airy else 0.35
+        jitter_pts = (
+            at
+            + norm * pick.uniform(-jit, jit, (len(at), 1))
+            + tang * pick.uniform(-jit, jit, (len(at), 1))
+        )
+        z = stand(jitter_pts) - BOCAGE_SINK
+        if airy:
+            main_names = ("BaretreeB03", "BaretreeB02", "Silverbirch11", "BaretreeCreeper01")
+            main_w = np.array([0.35, 0.25, 0.25, 0.15])
+        else:
+            main_names = ("Silverbirch04", "SilverbirchWales08", "Boxthorn01", "Boxthorn03")
+            main_w = np.array([0.35, 0.25, 0.25, 0.15])
+        s_along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(at, axis=0).T))])
+        if airy:
+            wave = 6.2 + 1.1 * np.sin(s_along * 0.14 + pick.uniform(0, 2 * np.pi)) + pick.uniform(-0.7, 0.7, len(at))
+            sc_lo, sc_hi = 0.25, 0.85
+        else:
+            wave = 2.6 + 0.55 * np.sin(s_along * 0.18 + pick.uniform(0, 2 * np.pi)) + pick.uniform(-0.3, 0.3, len(at))
+            sc_lo, sc_hi = 0.55, 1.25
+        filler_pts, filler_names = [], []
+        for k, ((e, n), zi, target_h) in enumerate(zip(jitter_pts, z, wave)):
+            bname = str(pick.choice(main_names, p=main_w))
+            path, native_h, rad = BOCAGE_BUSHES[bname]
+            tpl = f"{PREFIX}bocage_{bname}"
+            if tpl not in strips:
+                strips[tpl] = {"on_road": True, **template(tpl, "acr-map-generator rally day", [], game_mesh(path), decor=True)}
+                meshes[tpl] = (*box(-rad, rad, 0.0, native_h, -rad, rad), "tree_proxy")
+            sc = round(float(np.clip(target_h / native_h, sc_lo, sc_hi)), 3)
+            instances.append({
+                "id": f"rally_bocage_{i}_{k}", "template": tpl, "kind": "basic", "tag": None,
+                "transform": {
+                    "position": [round(float(e - ox), 3), round(float(zi), 3), round(float(oy - n), 3)],
+                    "rotation": yaw_quat(float(pick.uniform(0.0, 2.0 * np.pi))),
+                    "scale": [sc, sc, sc], "matrix": None,
+                },
+            })
+            add_base = (pick.random() < 0.45) if airy else (k % 2 == 0)
+            if add_base:
+                fname = "SilverbirchWales07" if pick.random() < 0.5 else "Willow_04a"
+                side = -1.0 if pick.random() < 0.5 else 1.0
+                filler_pts.append(jitter_pts[k] + norm[k] * side * float(pick.uniform(0.25, 0.55)))
+                filler_names.append(fname)
+        if filler_pts:
+            fpts = np.asarray(filler_pts, float)
+            fz = stand(fpts) - 0.15
+            flo, fhi = (0.65, 1.05) if airy else (0.85, 1.25)
+            for k, ((e, n), zi, fname) in enumerate(zip(fpts, fz, filler_names)):
+                path, native_h, rad = BOCAGE_BUSHES[fname]
+                tpl = f"{PREFIX}bocage_{fname}"
+                if tpl not in strips:
+                    strips[tpl] = {"on_road": True, **template(tpl, "acr-map-generator rally day", [], game_mesh(path), decor=True)}
+                    meshes[tpl] = (*box(-rad, rad, 0.0, native_h, -rad, rad), "tree_proxy")
+                sc = round(float(pick.uniform(flo, fhi)), 3)
+                instances.append({
+                    "id": f"rally_bocage_{i}_base_{k}", "template": tpl, "kind": "basic", "tag": None,
+                    "transform": {
+                        "position": [round(float(e - ox), 3), round(float(zi), 3), round(float(oy - n), 3)],
+                        "rotation": yaw_quat(float(pick.uniform(0.0, 2.0 * np.pi))),
+                        "scale": [sc, sc, sc], "matrix": None,
+                    },
+                })
+
+    for i, o in enumerate(objects):
+        if o["kind"] != "gravel_cut":
+            continue
+        line = np.asarray(o["line"], float)[:, :2]
+        total_len = float(np.hypot(*np.diff(line, axis=0).T).sum()) if len(line) >= 2 else 0.0
+        if len(line) < 2 or total_len < 0.2:
+            continue
+        model = o.get("model") or "alsace_fine"
+        mat, stones_spec, step_m, per_step = GRAVEL_PRESETS.get(model, GRAVEL_PRESETS["alsace_fine"])
+        at = _spaced(line, step_m)
+        if len(at) < 2:
+            at = line
+        pick = np.random.default_rng([seed, 0x64A7, i])
+        tang = np.gradient(at, axis=0)
+        tang /= np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
+        norm = np.column_stack([-tang[:, 1], tang[:, 0]])
+        d_along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(at, axis=0).T))])
+        pts_list, scales_list, names_list = [], [], []
+        stone_names = [s[0] for s in stones_spec]
+        stone_weights = np.array([s[1] for s in stones_spec])
+        stone_scales = {s[0]: s[2] for s in stones_spec}
+        for p, tvec, nvec, dm in zip(at, tang, norm, d_along):
+            taper = float(np.clip(min(dm, total_len - dm) / 1.5, 0.35, 1.0)) if total_len > 0.5 else 1.0
+            for _ in range(per_step):
+                lat = float(np.clip(pick.normal(0.0, 0.35 * taper), -0.85 * taper, 0.85 * taper))
+                lon = float(pick.uniform(-0.22, 0.22))
+                pts_list.append(p + nvec * lat + tvec * lon)
+                sname = str(pick.choice(stone_names, p=stone_weights))
+                names_list.append(sname)
+                lo, hi = stone_scales[sname]
+                scales_list.append(round(float(pick.uniform(lo, hi)), 3))
+        pts = np.asarray(pts_list, float)
+        h = 0.12
+        z, ze1, ze0, zn1, zn0 = np.split(
+            stand(np.vstack([pts, pts + [h, 0], pts - [h, 0], pts + [0, h], pts - [0, h]])), 5
+        )
+        ge = (ze1 - ze0) / (2 * h)
+        gn = (zn1 - zn0) / (2 * h)
+        yaws = pick.uniform(0.0, 2.0 * np.pi, len(pts))
+        quats = _tilt(ge, gn, yaw_quats(yaws)).tolist()
+        for k, ((e, n), zi, q, sname, sc) in enumerate(zip(pts, z, quats, names_list, scales_list)):
+            tpl = f"{PREFIX}gravel_{model}_{sname}"
+            if tpl not in strips:
+                st = STONES[sname]
+                g = game_mesh(st.path)
+                g["materials"] = [mat]
+                strips[tpl] = {
+                    "on_surface": True, "on_road": True,
+                    **template(tpl, "acr-map-generator rally day", [], g, decor=True),
+                }
+                meshes[tpl] = (*box(-st.ex / 2, st.ex / 2, 0.0, max(st.top, 0.04), -st.ey / 2, st.ey / 2), "decor")
+            instances.append({
+                "id": f"rally_gravel_{i}_{k}", "template": tpl, "kind": "basic", "tag": None,
+                "transform": {
+                    "position": [round(float(e - ox), 3), round(float(zi), 3), round(float(oy - n), 3)],
+                    "rotation": q, "scale": [sc, sc, sc], "matrix": None,
+                },
+            })
+
+    for i, o in enumerate(objects):
+        if o["kind"] != "power_line":
+            continue
+        line = np.asarray(o["line"], float)[:, :2]
+        if len(line) < 2 or float(np.hypot(*np.diff(line, axis=0).T).sum()) < 1.0:
+            continue
+        model = o.get("model") or "wood"
+        pole_piece, wire_specs = POWER_LINE_MODELS.get(model, POWER_LINE_MODELS["wood"])
+        at = _poles(line, POWER_POLE_GAP)
+        z = stand(at)
+        tang = np.zeros_like(at)
+        if len(at) == 2:
+            d = at[1] - at[0]
+            tang[:] = d / max(float(np.hypot(*d)), 1e-9)
+        else:
+            for k in range(len(at)):
+                d_in = at[k] - at[k - 1] if k > 0 else at[1] - at[0]
+                d_out = at[k + 1] - at[k] if k + 1 < len(at) else at[-1] - at[-2]
+                d_in = d_in / max(float(np.hypot(*d_in)), 1e-9)
+                d_out = d_out / max(float(np.hypot(*d_out)), 1e-9)
+                avg = d_in + d_out
+                nrm = float(np.hypot(*avg))
+                tang[k] = avg / nrm if nrm > 1e-9 else d_out
+        across = np.column_stack([tang[:, 1], -tang[:, 0]])  # right-hand perpendicular to line direction
+        used.add(pole_piece)
+        for k, ((e, n), zi, tvec) in enumerate(zip(at, z, tang)):
+            yaw = float(np.arctan2(tvec[1], tvec[0]))  # aligns template X with line, Z across line
+            add(f"power_pole_{i}_{k}", pole_piece, e, n, zi, yaw_quat(yaw))
+        u = np.linspace(0.0, 1.0, 9)[:-1]
+        for w, (off_across, h_wire) in enumerate(wire_specs):
+            attach = np.column_stack([at[:, 0] + across[:, 0] * off_across, at[:, 1] + across[:, 1] * off_across, z + h_wire])
+            segs = []
+            for a_pt, b_pt in zip(attach[:-1], attach[1:]):
+                span = float(np.hypot(b_pt[0] - a_pt[0], b_pt[1] - a_pt[1]))
+                sag = float(np.clip(0.025 * span, 0.20, 1.35))
+                pts_w = a_pt[None, :] + (b_pt - a_pt)[None, :] * u[:, None]
+                pts_w[:, 2] -= sag * 4.0 * u * (1.0 - u)
+                segs.append(pts_w)
+            wire_world = np.vstack([*segs, attach[-1:]])
+            d_w = wire_world - np.array([at[0, 0], at[0, 1], z[0]])
+            local_wire = np.round(np.column_stack([d_w[:, 0], d_w[:, 2], -d_w[:, 1]]), 3)
+            key = f"{PREFIX}power_wire_{i}_{w}"
+            strips[key] = {
+                "on_road": True,
+                "acr_strip": {
+                    "texture": POWER_WIRE_TEXTURE,
+                    "height_m": POWER_WIRE_H,
+                    "repeat_m": POWER_WIRE_REPEAT,
+                    "line": local_wire.tolist(),
+                },
+                **template(key, "acr-map-generator rally day", [], None, decor=True),
+            }
+            meshes[key] = (*_ribbon(local_wire, h=POWER_WIRE_H), "rally_wire")
+            add(f"power_wire_{i}_{w}", f"power_wire_{i}_{w}", at[0, 0], at[0, 1], z[0], [0.0, 0.0, 0.0, 1.0])
+
     if not instances:  # a crowd barrier too short for one piece
         return None, {}
     tpls = {**templates(used, people), **strips}
@@ -827,6 +1208,20 @@ def write_net(ir_dir: Path) -> int:
     return write_bc1_dds(path, img.clip(0, 255).astype(np.uint8))
 
 
+def write_power_wire(ir_dir: Path) -> int:
+    """The power line cable texture (POWER_WIRE_TEXTURE) in the Stage IR folder: dark charcoal twisted cable lit
+    slightly from above; its bytes."""
+    from .dds import write_bc1_dds
+
+    w, h = 128, 128
+    _x, y = np.meshgrid((np.arange(w) + 0.5) / w, (np.arange(h) + 0.5) / h)
+    shade = 28.0 + 30.0 * np.sin(np.pi * y)
+    img = np.repeat(shade[..., None], 3, axis=2).clip(0, 255).astype(np.uint8)
+    path = Path(ir_dir) / POWER_WIRE_TEXTURE
+    path.parent.mkdir(parents=True, exist_ok=True)
+    return write_bc1_dds(path, img)
+
+
 # --- a stage's own ---
 
 
@@ -897,7 +1292,7 @@ def placed(stage, objects) -> list[dict]:
         q = xy[i : i + n]
         i += n
         out.append(
-            {"kind": o.kind, "line": q, "color": o.color}
+            {"kind": o.kind, "line": q, "color": o.color, "model": o.model}
             if o.line
             else {"kind": o.kind, "xy": tuple(q[0]), "heading": o.heading, "model": o.model, "color": o.color}
         )
@@ -1023,6 +1418,8 @@ def shared_places(objs: list[dict]) -> np.ndarray:
     for o in objs:
         if o["kind"] == "tape":
             out.append(_poles(np.asarray(o["line"], float)[:, :2]))
+        elif o["kind"] == "power_line":
+            out.append(_poles(np.asarray(o["line"], float)[:, :2], POWER_POLE_GAP))
         elif o["kind"] == "crowd_barrier":
             out.append(_joints(np.asarray(o["line"], float)[:, :2]).reshape(-1, 2))
         elif o["kind"] not in (*DRIVE_KINDS, BARBED_WIRE, SAFETY_NET) and "xy" in o:

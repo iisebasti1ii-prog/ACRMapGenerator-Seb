@@ -637,6 +637,28 @@ def test_a_barbed_wire_net_stands_on_posts_where_its_panels_meet():
     assert not any(k.endswith(rs.POST_TEMPLATE) for k in rs.templates() if "wire_fence" in k)
 
 
+def test_a_manual_hedge_run_places_organic_decor_bushes():
+    """A [roadside] hedge run places overlapping organic native bushes (not SM_Hedge02 boxes) as drive-through decor."""
+    cl, hw, cf = road()
+    placed = [{"kind": "hedge", "side": "left", "from_m": 100.0, "to_m": 160.0}]
+    plan = rs.plan_roadside(
+        Terrain(), cl, hw, cf, RoadsideConfig(enabled=True), seed="t", runs=placed, rule_kinds=set()
+    )
+    obj, meshes, _ = rs.build_objects(plan, Terrain(), cl, hw, cf, (OX, OY), 0.0, 400.0)
+    hedges = [i for i in obj["instances"] if i["template"].startswith(rs.HEDGE_TEMPLATE)]
+    assert len(hedges) >= 25  # 60 m at ~2.2 m spacing
+    used_tpls = {i["template"] for i in hedges}
+    assert len(used_tpls) >= 2  # varied organic bushes
+    for tpl_name in used_tpls:
+        tpl = obj["templates"][tpl_name]
+        assert tpl["decor"] is True and tpl["bodies"][0]["shapes"] == []
+        assert "SM_Hedge" not in tpl["acr_render"]["mesh"]
+        assert meshes[tpl_name][3] == "tree_proxy"
+    # deterministic for the same seed
+    again, _, _ = rs.build_objects(plan, Terrain(), cl, hw, cf, (OX, OY), 0.0, 400.0)
+    assert again["instances"] == obj["instances"]
+
+
 def test_barriers_stand_on_the_ground_as_built_with_both_feet():
     """Not on the land as it was: the start's ground is made level, the verge shaped. Where it falls away across the
     line, the lower foot is on the ground, the piece at most FEET_DROP m below its middle."""
@@ -1419,3 +1441,50 @@ def test_barbed_wire_keeps_its_poles_from_the_file_to_the_build():
     assert plan.runs == [r]
     obj, meshes, lines = rs.build_objects(plan, Terrain(), cl, hw, cf, (OX, OY), 0.0, 400.0)
     assert obj is None and not meshes and len(lines) == 1 and lines[0]["poles"] == "post"
+
+
+def test_sidewalk_shapes_concrete_curb_and_asphalt_deck():
+    """A placed sidewalk raises a beveled concrete curb (ditch_concrete_hard) and a flat asphalt walkway
+    (road_TarmacSmooth) along the verge, with no spurious 3D object instances and bare keep-out for grass/pebbles."""
+    from acr_map_generator.core.stage import RoadsideConfig, set_roadside_runs
+    from acr_map_generator.export.scenery import DITCH_KEEP, _ditch_keep_out
+    from acr_map_generator.export.terrain_mesh import CURB_WIDTH, VERGE
+
+    ends = {"side": "left", "start": [2.0, 45.0], "end": [2.001, 45.0]}
+    text = set_roadside_runs("", [{"kind": "sidewalk", **ends}])
+    import tomllib
+
+    (run,) = RoadsideConfig(**tomllib.loads(text)["roadside"]).runs
+    assert run.kind == "sidewalk"
+
+    class Flat:
+        bounds = (OX - 50.0, OY - 50.0, OX + 250.0, OY + 50.0)
+        res = 1.0
+
+        def sample(self, e, n):
+            return np.full(np.shape(e), Z0, dtype=float)
+
+    cl = np.column_stack([OX + np.arange(0.0, 200.0, 2.0), np.full(100, OY + SHIFT), np.full(100, Z0)])
+    hw = np.full(100, HW)
+    cf = np.zeros(100)
+    sw_run = {"kind": "sidewalk", "side": "left", "from_m": 40.0, "to_m": 160.0}
+    plan = rs.plan_roadside(Flat(), cl, hw, cf, RoadsideConfig(enabled=True), runs=[sw_run], rule_kinds=set())
+    assert [r for r in plan.runs if r["kind"] == "sidewalk"] == [sw_run]
+    obj, meshes, _ = rs.build_objects(plan, Flat(), cl, hw, cf, (OX, OY + SHIFT), 0.0, 200.0)
+    assert obj is None and not meshes
+
+    keep_out = _ditch_keep_out(plan)
+    assert keep_out is not None
+    assert float(keep_out(100.0, 1.0)) == pytest.approx(VERGE + DITCH_KEEP)
+    assert float(keep_out(100.0, -1.0)) == 0.0
+
+    tiles = _tiles(Flat(), verge_mid=plan.verge_mid(), verge_look=plan.verge_look())
+    curb = _centroids(tiles, "ditch_concrete_hard")
+    tarmac = _centroids(tiles, "road_TarmacSmooth")
+    # left side is north (-Y); inside the sidewalk span (x in [50, 150])
+    curb_on = curb[(curb[:, 0] > 50) & (curb[:, 0] < 150) & (curb[:, 1] < 0)]
+    walk_on = tarmac[(tarmac[:, 0] > 50) & (tarmac[:, 0] < 150) & (tarmac[:, 1] < -HW)]
+    assert len(curb_on) > 0 and ((np.abs(curb_on[:, 1]) - HW) < CURB_WIDTH + 0.05).all()
+    assert curb_on[:, 2].max() > Z0 + 0.05
+    assert len(walk_on) > 0 and ((np.abs(walk_on[:, 1]) - HW) >= CURB_WIDTH - 0.05).all()
+    assert np.median(walk_on[:, 2]) == pytest.approx(Z0 + rs.SIDEWALK_HEIGHT, abs=0.03)

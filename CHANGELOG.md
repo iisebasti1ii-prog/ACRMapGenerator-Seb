@@ -7,6 +7,29 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0-normandie.1] - 2026-12-27
+
+Fork Normandie / bocage (100 % sans Unreal Editor et sans modification de `builder/`).
+
+### Added
+
+- **Mode végétation `bocage` & essences guidées par IGN BD TOPO** (`2 · Terrain`, `[scenery]`):
+  - Exploite `BDTOPO_V3:zone_de_vegetation` déjà téléchargé par l’étape `landuse` (`Forêt fermée de feuillus`, `Bois`, `Peupleraie`, `Haie` → feuillus ; `Forêt fermée de conifères` → résineux ; `Forêt fermée mixte` → mixte).
+  - Nouvelle palette `bocage` : plus de résineux par défaut hors bois de conifères, arbustes tempérés (`SilverbirchWales07/08`, `Silverbirch04/07/08`) au lieu des `Boxthorn` méditerranéens, maisons filtrées sur `FraSav` / `WalCom`, et haies automatiques `Haie` composées de buissons organiques natifs.
+- **Polylignes en placement libre (`3 · Props` → `Free props` / `Rally lines`) avec sélecteur de modèle dès l’activation de l’outil** :
+  - **Haie bocagère (`bocage_hedge`)** : traçable librement partout (ex. en haut d’un talus), traversable (`decor`), avec 2 modèles : **Dense bushes** (`dense`, buissons feuillus superposés `2–3,2 m`) et **Airy coppice** (`airy`, cépées/troncs élancés `BaretreeB02/03`, `Silverbirch11` et troncs à lierre `BaretreeCreeper01` laissant passer la lumière).
+  - **Gravillons / cordes sales roulables (`gravel_cut`)** : `on_surface` + `decor`, inclinés automatiquement sur la pente, avec 4 modèles : **Dark fine** (`alsace_fine`), **Dark coarse** (`alsace_coarse`), **Pale limestone** (`light`), **Wet / muddy** (`muddy`).
+  - **Ligne électrique avec fils en chaînette (`power_line`)** : poteaux placés aux sommets et interpolés tous les `45 m` max, reliés automatiquement par 2 à 3 câbles en chaînette (`acr_strip` + `render/power_wire.dds`), avec 4 modèles : **Wood** (`FraMunPylonA`, 6 m), **Tall concrete** (`FraMunPylonB`, 10 m), **Cross-arm** (`FraMunPylonC`, 9,5 m), **Wood Wales** (`WalHafPylonA`, 7 m).
+- **Signalisation française & props ruraux en placement libre (`3 · Props` → `Free props`)** :
+  - **Road signs** (renversables, `knock_over`) : balises de virage **J1 / J4** (`curve_marker`, 5 variantes) et **13 panneaux routiers français** (`french_sign` : virages G/D, double virage, chaussée rétrécie, carrefour, danger, dos-d’âne, glissant, STOP, 30/50/70, borne km).
+  - **Rural props** (solides) : poteaux électriques seuls (`power_pole`, 4 variantes), abribus (`bus_stop`), calvaire (`wayside_cross`), portails de champs (`farm_gate`, 3 variantes), stères de bois (`wood_stack`, 2 variantes), tas de paille (`straw_stack`), remorques agricoles / bétaillère / citerne (`trailer`, 3 variantes).
+- **Trottoirs en bord de route (`sidewalk`, `3 · Props` → `Side props`)** :
+  - Sculptés directement dans le maillage de bas-côté : bordure en ciment/béton biseautée (`+14 cm` sur `20 cm`, `DitchConcreteHard`) + plateau piéton plat en asphalte (`road_TarmacSmooth`), 100 % roulable, avec rampes « bateau » aux extrémités et exclusion automatique de l’herbe et des gravillons.
+
+### Changed
+
+- **Haies en bord de route (`[roadside] hedge`)** : remplacées par un ruban organique de buissons natifs variés (traversables) au lieu des blocs rectangulaires taillés `SM_Hedge*`.
+
 ## [0.13.0] - 2026-12-26
 
 ### Added

@@ -20,13 +20,15 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 Kind = Literal[
     "start", "time_control", "zone_end", "finish_warning", "finish", "stop_3", "stop_2", "stop_1", "stop", "canopy_tent",
     "radio_warning", "radio_point", "medical_warning", "medical_point",
-    "tape", "crowd_barrier",
+    "tape", "crowd_barrier", "bocage_hedge", "gravel_cut", "power_line",
     "no_public",
     "junction_arrow", "distance_sign", "jump_measure", "corner_cut",
+    "curve_marker", "french_sign",
     "plastic_barrier", "hay_bale", "hay_bale_standing", "straw_bale", "straw_bale_standing",
     "ambulance", "intervention_car", "service_car",
     "parked_car", "crew_van", "recovery_tractor",
     "bale_left", "bale_right", "chevron_left", "chevron_right", "cone",
+    "power_pole", "bus_stop", "wayside_cross", "farm_gate", "wood_stack", "straw_stack", "trailer",
     "spectator",
 ]  # fmt: skip
 GROUPS: dict[str, tuple[str, ...]] = {
@@ -46,11 +48,14 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "points": ("radio_warning", "radio_point", "medical_warning", "medical_point"),
     "tape": ("tape",),
     "crowd_barriers": ("crowd_barrier",),
+    "bocage_lines": ("bocage_hedge", "gravel_cut", "power_line"),
     "no_public": ("no_public",),
     "course": ("junction_arrow", "distance_sign", "jump_measure", "corner_cut"),
+    "french_signs": ("curve_marker", "french_sign"),
     "barriers": ("plastic_barrier",),
     "vehicles": ("ambulance", "intervention_car", "service_car"),
     "parked": ("parked_car", "crew_van", "recovery_tractor"),
+    "rural": ("power_pole", "bus_stop", "wayside_cross", "farm_gate", "wood_stack", "straw_stack", "trailer"),
     "chicane": (
         "bale_left",
         "bale_right",
@@ -70,7 +75,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
 # places a chicane: a variant's are the full stage's copied to it (3 · Props, Copy), turned round for a reversed one
 DRIVE_GROUPS = ("signs", "points", "vehicles", "course", "chicane")
 DRIVE_KINDS: tuple[str, ...] = tuple(k for g in DRIVE_GROUPS for k in GROUPS[g])
-BY_HAND = ("chicane", "crowd_barriers", "parked")  # groups with no rule
+BY_HAND = ("chicane", "crowd_barriers", "parked", "bocage_lines", "french_signs", "rural")  # groups with no rule
 HAND_KINDS = (
     "jump_measure",
     "corner_cut",
@@ -95,6 +100,21 @@ MODELS: dict[str, dict[str, tuple[str, ...]]] = {
     "junction_arrow": {v: ("orange", "yellow") for v in ("left", "right", "straight")},  # as the drivers see it
     "distance_sign": {v: ("white", "yellow") for v in ("50", "100", "150", "200")},
     "jump_measure": {v: ("white",) for v in ("5", "10", "15", "20", "25", "30", "40", "50", "60")},
+    "power_line": {v: () for v in ("wood", "tall", "arm", "wales")},
+    "bocage_hedge": {v: () for v in ("dense", "airy")},
+    "gravel_cut": {v: () for v in ("alsace_fine", "alsace_coarse", "light", "muddy")},
+    "power_pole": {v: () for v in ("wood_low", "tall", "arm", "wales")},
+    "curve_marker": {v: () for v in ("j1", "j4_single", "j4_angle", "j4_tall", "j4_wide")},
+    "french_sign": {
+        v: ()
+        for v in (
+            "left_turn", "right_turn", "double_bend", "narrow_road", "crossroads",
+            "danger", "bump", "slippery", "stop", "speed_30", "speed_50", "speed_70", "mile_marker",
+        )
+    },
+    "farm_gate": {v: () for v in ("metal", "wood", "alsace")},
+    "wood_stack": {v: () for v in ("small", "wide")},
+    "trailer": {v: () for v in ("livestock", "flatbed", "tank")},
 }
 # the countries whose ambulance the game has, and the nearest in looks for others
 OWN_LIVERY = {
@@ -106,7 +126,7 @@ LIVERY = OWN_LIVERY | {
     "AD": "spain", "BE": "france", "LU": "france", "CH": "france", "IT": "monte_carlo",
 }  # fmt: skip
 TAPE_COLORS = ("red", "green")  # a tape's, all over
-LINES = ("tape", "crowd_barrier")  # the kinds with a line, the others have a place
+LINES = ("tape", "crowd_barrier", "bocage_hedge", "gravel_cut", "power_line")  # the kinds with a line, the others have a place
 KINDS: tuple[str, ...] = get_args(Kind)
 MAX_OBJECTS = 5000  # in one stage file
 MAX_SPECTATORS = 1000

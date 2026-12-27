@@ -83,9 +83,10 @@ def test_what_does_not_read_is_refused(bad):
 
 def test_every_kind_has_a_group_and_a_piece():
     assert sorted(k for g in GROUPS.values() for k in g) == sorted(KINDS)
-    several = {f"{k}_{m}_{c}" for k, v in rally.MODELS.items() for m, cs in v.items() for c in cs if cs}
-    several |= {f"ambulance_{m}" for m in rally.MODELS["ambulance"]}
-    assert set(KINDS) - {"tape", "spectator"} - set(rally.MODELS) | several == set(ro.PIECES)
+    procedural = {"tape", "spectator", "bocage_hedge", "gravel_cut", "power_line"}
+    several = {f"{k}_{m}_{c}" for k, v in rally.MODELS.items() if k not in procedural for m, cs in v.items() for c in cs if cs}
+    several |= {f"{k}_{m}" for k, v in rally.MODELS.items() if k not in procedural for m, cs in v.items() if not cs}
+    assert set(KINDS) - procedural - set(rally.MODELS) | several == set(ro.PIECES)
 
 
 def test_each_drive_has_the_signs_points_vehicles_course_marking_and_chicanes_of_its_own():
@@ -96,11 +97,23 @@ def test_each_drive_has_the_signs_points_vehicles_course_marking_and_chicanes_of
     assert shared == {
         "tape",
         "crowd_barrier",
+        "bocage_hedge",
+        "gravel_cut",
+        "power_line",
         "no_public",
+        "curve_marker",
+        "french_sign",
         "plastic_barrier",
         "parked_car",
         "crew_van",
         "recovery_tractor",
+        "power_pole",
+        "bus_stop",
+        "wayside_cross",
+        "farm_gate",
+        "wood_stack",
+        "straw_stack",
+        "trailer",
         "spectator",
     }
     assert not set(rally.GROUPED) & set(rally.DRIVE_KINDS)  # a group of spectators and its tape: shared
@@ -585,7 +598,11 @@ def test_the_car_knocks_over_what_the_game_has_loose():
         "cone",
         "plastic_barrier",
         "corner_cut",
-        *(k for k in ro.PIECES if k.startswith(("junction_arrow_", "distance_sign_", "jump_measure_"))),
+        *(
+            k
+            for k in ro.PIECES
+            if k.startswith(("junction_arrow_", "distance_sign_", "jump_measure_", "curve_marker_", "french_sign_"))
+        ),
     }
     assert not any(ro.PIECES[k].solid for k in loose) and all(p.loose for p in ro.POLES.values())
     tpl = ro.templates({"start", "hay_bale"}, ())
@@ -943,3 +960,101 @@ def test_the_rules_place_a_variants_own_along_it_as_it_is_driven(example_locatio
     assert notes == ["1 of the full stage's not copied: not beside this variant's road"]
     stage.config.rally = RallyConfig(objects=[])
     assert ro.copied_drive(stage, "reverse", GROUPS["chicane"]) == ([], ["the full stage has none to copy"])
+
+
+# --- Normandy bocage free polylines & French rural props ---
+
+
+def test_bocage_hedge_free_polyline_places_organic_decor_bushes():
+    line = np.array([[50.0, 12.0], [100.0, 12.0]])
+    block, meshes = ro.build([{"kind": "bocage_hedge", "line": line}], road(400.0), (0.0, 0.0), seed=5)
+    tpl = block["templates"]
+    assert set(tpl) == set(meshes) and block["rally"] == {"bocage_hedge": 1}
+    assert len(block["instances"]) >= 25
+    assert all(t["decor"] and t["on_road"] and not any(b["shapes"] for b in t["bodies"]) for t in tpl.values())
+    assert all("SM_Hedge" not in t["acr_render"]["mesh"] for t in tpl.values())
+    # deterministic
+    again, _ = ro.build([{"kind": "bocage_hedge", "line": line}], road(400.0), (0.0, 0.0), seed=5)
+    assert again["instances"] == block["instances"]
+    # airy Normandy coppice model
+    airy, airy_meshes = ro.build(
+        [{"kind": "bocage_hedge", "model": "airy", "line": line}], road(400.0), (0.0, 0.0), seed=5
+    )
+    assert set(airy["templates"]) == set(airy_meshes) and len(airy["instances"]) >= 16
+    assert any(
+        any(k in t["acr_render"]["mesh"] for k in ("BaretreeB02", "BaretreeB03", "Silverbirch11", "BaretreeCreeper01"))
+        for t in airy["templates"].values()
+    )
+    assert all(t["decor"] and t["on_road"] for t in airy["templates"].values())
+
+
+def test_gravel_cut_free_polyline_places_on_surface_tilted_stones():
+    line = np.array([[50.0, 0.0], [60.0, 0.0]])
+    objs = [{"kind": "gravel_cut", "model": m, "line": line} for m in ("alsace_fine", "alsace_coarse", "light", "muddy")]
+    block, meshes = ro.build(
+        objs, road(400.0), (0.0, 0.0),
+        stand=lambda xy: 50.0 + 0.1 * np.asarray(xy)[:, 0],
+    )
+    tpl = block["templates"]
+    assert set(tpl) == set(meshes) and block["rally"] == {"gravel_cut": 4}
+    assert len(block["instances"]) >= 160
+    mats = set()
+    for t in tpl.values():
+        assert t["on_surface"] and t["on_road"] and t["decor"]
+        mats.update(t["acr_render"]["materials"])
+        assert not any(b["shapes"] for b in t["bodies"])
+    assert mats == {
+        "/Game/Props/Rocks/MI_AlsaceGravelScatter",
+        "/Game/Props/Rocks/MI_GreLouGravelScatter",
+        "/Game/Props/Rocks/MI_WalesGravelScatter",
+    }
+    # tilted on the 10% east slope (not pure yaw quaternion)
+    rot0 = block["instances"][0]["transform"]["rotation"]
+    assert abs(rot0[0]) > 0.01 or abs(rot0[2]) > 0.01
+
+
+def test_power_line_free_polyline_places_poles_and_catenary_strips(tmp_path):
+    line = np.array([[20.0, 8.0], [120.0, 8.0]])  # 100 m span -> poles at 0, ~33, ~67, 100 m
+    for model, expected_wires in (("wood", 2), ("tall", 3), ("arm", 2), ("wales", 2)):
+        block, meshes = ro.build([{"kind": "power_line", "model": model, "line": line}], road(400.0), (0.0, 0.0))
+        tpl = block["templates"]
+        assert set(tpl) == set(meshes) and block["rally"] == {"power_line": 1}
+        pole_tpl = ro.PREFIX + ro.POWER_LINE_MODELS[model][0]
+        poles = [i for i in block["instances"] if i["template"] == pole_tpl]
+        wires = [i for i in block["instances"] if i["template"].startswith("acrmg_rally_power_wire_")]
+        assert len(poles) == 4 and len(wires) == expected_wires
+        for w in wires:
+            wtpl = tpl[w["template"]]
+            assert wtpl["on_road"] and wtpl["decor"] and "acr_tape" not in wtpl
+            strip = wtpl["acr_strip"]
+            assert strip["texture"] == ro.POWER_WIRE_TEXTURE and strip["height_m"] == ro.POWER_WIRE_H
+            pts = np.asarray(strip["line"], float)
+            assert pts[:, 1].min() < pts[0, 1] - 0.15  # hangs in a catenary below attachment points
+    # DDS cable texture writes cleanly
+    n = ro.write_power_wire(tmp_path)
+    dds = tmp_path / ro.POWER_WIRE_TEXTURE
+    assert dds.read_bytes()[:4] == b"DDS " and n == dds.stat().st_size
+
+
+def test_french_rural_and_sign_props_build_cleanly():
+    objs = [
+        {"kind": "power_pole", "model": "wales", "xy": (20.0, 10.0), "heading": 0.0},
+        {"kind": "curve_marker", "model": "j4_wide", "xy": (30.0, 10.0), "heading": 90.0},
+        {"kind": "french_sign", "model": "mile_marker", "xy": (40.0, 10.0), "heading": 90.0},
+        {"kind": "bus_stop", "xy": (50.0, 10.0), "heading": 180.0},
+        {"kind": "wayside_cross", "xy": (60.0, 10.0), "heading": 0.0},
+        {"kind": "farm_gate", "model": "alsace", "xy": (70.0, 10.0), "heading": 0.0},
+        {"kind": "wood_stack", "model": "wide", "xy": (80.0, 10.0), "heading": 90.0},
+        {"kind": "straw_stack", "xy": (90.0, 10.0), "heading": 0.0},
+        {"kind": "trailer", "model": "livestock", "xy": (100.0, 10.0), "heading": 0.0},
+    ]
+    block, meshes = ro.build(objs, road(400.0), (0.0, 0.0))
+    tpl = block["templates"]
+    assert set(tpl) == set(meshes) and len(block["instances"]) == len(objs)
+    for k in ("curve_marker_j4_wide", "french_sign_mile_marker"):
+        assert tpl[ro.PREFIX + k]["knock_over"] and tpl[ro.PREFIX + k]["decor"]
+    for k in ("power_pole_wales", "bus_stop", "wayside_cross", "farm_gate_alsace", "wood_stack_wide", "straw_stack", "trailer_livestock"):
+        assert any(b["shapes"] for b in tpl[ro.PREFIX + k]["bodies"])
+    # TOML round-trip for a power_line with model
+    text = rally.set_text("", {"objects": [{"kind": "power_line", "model": "tall", "line": [[1.0, 48.0], [1.001, 48.0]]}]})
+    assert 'model = "tall"' in text and rally.read(text).objects[0].model == "tall"

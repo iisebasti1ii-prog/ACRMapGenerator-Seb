@@ -30,7 +30,7 @@ REGIONS: dict[str, dict] = {
                 "temp": (-5, 15)},
 }  # fmt: skip
 TEMPLATE = "Wales"  # what a stage has without a region: its template's (gen-ir-spec.ps1's Hafren South)
-PALETTE_REGION = {"mediterranean": "Greece", "temperate": "Alsace", "boreal": "Sweden"}
+PALETTE_REGION = {"mediterranean": "Greece", "temperate": "Alsace", "bocage": "Alsace", "boreal": "Sweden"}
 COUNTRY_REGION = {"GB": "Wales", "IE": "Wales"}  # nearer than the palette's
 
 

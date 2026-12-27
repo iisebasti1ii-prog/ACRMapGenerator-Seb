@@ -172,6 +172,8 @@ GROUND_COVER = {
     "Flowerplant01": ("/Game/Foliage/GroundCover/FlowerPlant01/SM_Flowerplant01", 0.5, 0.54, 0.39, 40),
     "Drygrass05": ("/Game/Foliage/GroundCover/DryGrass05/SM_Drygrass05", 0.77, 0.8, 0.33, 80),
     "Willow_01": ("/Game/Foliage/GroundCover/Willow/SM_Willow_01", 0.46, 0.45, 0.5, 54),
+    "Willow_03a": ("/Game/Foliage/GroundCover/Willow/SM_Willow_03a", 0.6, 0.7, 0.7, 31),
+    "Willow_04a": ("/Game/Foliage/GroundCover/Willow/SM_Willow_04a", 0.7, 0.8, 1.4, 58),
     "WillowFlower_01": ("/Game/Foliage/GroundCover/WillowFlower/SM_WillowFlower_01", 0.4, 0.4, 0.4, 360),
     "WillowFlower_02": ("/Game/Foliage/GroundCover/WillowFlower/SM_WillowFlower_02", 0.4, 0.4, 0.5, 458),
     "BareBushSweden_02": ("/Game/Foliage/GroundCover/Sweden/BareBushSweden/SM_BareBushSweden_02", 0.1, 0.1, 0.1, 16),
@@ -220,6 +222,10 @@ GRASS_MIX = {
         "near": (("WildGrass02", 0.4), ("Willow_01", 0.2), ("GrassTall_01", 0.2), ("Sorrel_01", 0.2)),
         "mid": (("WildGrass02", 0.5), ("GrassTall_01", 0.25), ("Willow_01", 0.25)),
     },
+    "bocage": {
+        "near": (("WildGrass02", 0.35), ("Willow_01", 0.2), ("Willow_03a", 0.15), ("GrassTall_01", 0.15), ("Sorrel_01", 0.15)),
+        "mid": (("WildGrass02", 0.4), ("GrassTall_01", 0.2), ("Willow_01", 0.2), ("Willow_04a", 0.2)),
+    },
     "boreal": {
         "near": (("WildGrass02", 0.5), ("BareBushSweden_02", 0.25), ("GrassTall_01", 0.25)),
         "mid": (("WildGrass02", 0.55), ("GrassTall_01", 0.25), ("BareBushSweden_02", 0.2)),
@@ -233,6 +239,7 @@ RVT_COLOUR = frozenset({"GrassClump_01", "FieldGrass_01", "WildGrass01", "Ribwor
 FAR_GRASS = {
     "mediterranean": ("WildGrass05", 5.3, 7.7),
     "temperate": ("WildGrass02", 5.3, 6.9),
+    "bocage": ("WildGrass02", 5.3, 6.9),
     "boreal": ("WildGrass02", 5.3, 6.9),
 }  # palette -> (mesh, scale from, to): the game's "Far" grass types
 EDGE_M = 2.5
@@ -249,6 +256,7 @@ ROADSIDE_PER_M2 = {
     "mediterranean": {"tarmac": ((0.6, 0.1), (1.1, 0.65), (1.6, 1.0), (EDGE_M, 2.1)),
                       "loose": ((0.6, 0.03), (1.1, 0.25), (1.6, 0.6), (EDGE_M, 1.7))},
     "temperate": _GREEN,
+    "bocage": _GREEN,
     "boreal": _GREEN,
 }  # fmt: skip
 ROADSIDE_KEEP = {"sparse": 0.3, "normal": 0.6, "dense": 1.0}  # of them, by [scenery] grass_density
@@ -259,6 +267,7 @@ ROADSIDE_MIX = {
     "mediterranean": ((1.6, (("Drygrass05", 0.75), ("PlantDebri_02", 0.25))),
                       (EDGE_M, (("WildGrass03", 0.6), ("Drygrass05", 0.25), ("PlantDebri_02", 0.15)))),
     "temperate": ((EDGE_M, (("Ribwort_01", 0.45), ("WildGrass02", 0.35), ("Sorrel_01", 0.2))),),
+    "bocage": ((EDGE_M, (("Ribwort_01", 0.4), ("WildGrass02", 0.35), ("Sorrel_01", 0.15), ("Willow_01", 0.1))),),
     "boreal": ((EDGE_M, (("Sorrel_01", 0.6), ("WildGrass02", 0.4))),),
 }  # fmt: skip
 # The game's plants are smaller the nearer the road: their scale by the distance from the edge (m), each a little
@@ -273,11 +282,23 @@ COVER_SCALE = {
     "FieldGrass_02": (3.5, 5.9), "DryStrawGrass_01": (1.1, 2.8), "WildGrass05": (2.4, 4.5), "WildGrass01": (3.9, 6.0),
     "WildGrass02": (2.0, 4.0), "WildGrass03": (2.8, 3.6), "Ribwort_01": (1.1, 2.0), "GrassClump_01": (0.8, 1.4),
     "GrassTall_01": (1.3, 3.3), "Starwort_01": (0.7, 1.4), "Flowerplant01": (1.3, 2.8), "Willow_01": (1.1, 1.9),
+    "Willow_03a": (1.0, 1.6), "Willow_04a": (0.9, 1.5),
     "Sorrel_01": (0.8, 1.3), "PlantDebri_01": (2.1, 3.6), "PlantDebri_02": (2.1, 3.6), "BranchDebri_01": (3.0, 5.4),
     "BranchDebri_03": (3.0, 5.4), "Dead_Leaves_01": (1.0, 1.9), "Dead_Leaves_02": (1.0, 1.9),
     "SpruceDebriSweden_01": (6.0, 9.5), "SpruceDebriSweden_02": (6.0, 9.5), "BareBushSweden_02": (5.1, 8.4),
 }  # fmt: skip
 SHRUBS = ("Boxthorn01", "Boxthorn02", "Boxthorn03")  # bushes: the game's boxthorn (MESHES), scaled to their height
+SHRUB_PALETTES = {
+    "mediterranean": SHRUBS,
+    "temperate": ("Silverbirch07", "Silverbirch08", "Silverbirch04"),
+    "bocage": ("SilverbirchWales07", "SilverbirchWales08", "Silverbirch07", "Silverbirch08", "Silverbirch04"),
+    "boreal": ("Silverbirch07", "Silverbirch08", "SpruceSweden07", "SpruceSweden04"),
+}
+# Organic bocage hedges (from BD TOPO Haie polygons): natural bush clusters instead of trimmed rectangular boxes
+HEDGE_PALETTES = {
+    "bocage": ("Silverbirch04", "SilverbirchWales07", "SilverbirchWales08", "Boxthorn01"),
+    "temperate": ("Silverbirch04", "SilverbirchWales07", "SilverbirchWales08", "Boxthorn01"),
+}
 GRASS_SCALE = (0.8, 1.25)
 SHRUB_SCALE = (0.2, 1.0)
 MIN_FIT = 0.5  # a clump too close to the road is made smaller to clear it, down to this of its smallest scale
@@ -307,6 +328,11 @@ LOW_MIX = {
         "floor": (("Dead_Leaves_01", 0.25), ("Dead_Leaves_02", 0.2), ("PlantDebri_01", 0.15), ("Sorrel_01", 0.2),
                   ("Starwort_01", 0.2)),
     },
+    "bocage": {
+        "open": (("Starwort_01", 0.2), ("Sorrel_01", 0.2), ("Flowerplant01", 0.15), ("WillowFlower_01", 0.15),
+                 ("WillowFlower_02", 0.1), ("Willow_01", 0.1), ("Willow_03a", 0.1)),
+        "floor": (("Dead_Leaves_01", 0.3), ("Dead_Leaves_02", 0.25), ("Sorrel_01", 0.25), ("Starwort_01", 0.2)),
+    },
     "boreal": {
         "open": (("Sorrel_01", 0.25), ("WillowFlower_01", 0.2), ("Willow_01", 0.2), ("WildGrass03", 0.2),
                  ("BareBushSweden_02", 0.15)),
@@ -325,6 +351,7 @@ TILT_STEP = 0.25  # m either way of a plant the ground's slope is taken over
 MAX_GRASS = 9000  # clumps at most, the nearest the road kept (about 30-110 triangles each)
 MAX_SHRUBS = 120  # bushes at most (2,000-4,800 triangles, ~0.9 MB of visuals export each); with the grass
 # within the builder's [objects] max_decor_bytes (400 MB)
+MAX_HEDGES = 150
 MAX_STONES = 1500
 # The builder's config, read for [objects] game_mesh_by_reference (by_reference)
 BUILDER_VISUALS = paths.INSTALL_DIR / "builder" / "config" / "visuals.toml"
@@ -337,7 +364,8 @@ BUILDER_VISUALS = paths.INSTALL_DIR / "builder" / "config" / "visuals.toml"
 # The trees' cap holds the far ones too ([scenery] far_trees_m: no collider, kept after the near ones)
 # The distant trees (DISTANT_M) have a cap of their own ("distant_trees"; the game's own stages have 100,000-120,000
 # trees); the trees' cap is the others, and the trunk colliders (the nearest that many within reach).
-CAPS_BY_REFERENCE = {"trees": 30000, "distant_trees": 100000, "grass": 400000, "shrub": 3000, "stone": 5000}
+CAPS_BY_REFERENCE = {"trees": 30000, "distant_trees": 100000, "grass": 400000, "shrub": 3000, "hedge": 4000,
+                     "stone": 5000}  # fmt: skip
 BYTES_PER_INSTANCE = 200
 # Placed by reference, the trees more than DISTANT_M m from the road's edge are counted apart, with a cap of their own:
 # the game draws them with their own LODs as the screen size says, their impostor (7-8 triangles) from about 33-57 m
@@ -364,11 +392,12 @@ def by_reference(path: Path = BUILDER_VISUALS) -> bool:
 
 
 def caps(by_ref: bool) -> dict[str, int]:
-    """How many trees, grass clumps, bushes and stones at most (the nearest the road kept): CAPS_BY_REFERENCE when the
-    builder places them by reference, else MAX_TREES, MAX_GRASS, MAX_SHRUBS, MAX_STONES."""
+    """How many trees, grass clumps, bushes, hedges and stones at most (the nearest the road kept): CAPS_BY_REFERENCE
+    when the builder places them by reference, else MAX_TREES, MAX_GRASS, MAX_SHRUBS, MAX_HEDGES, MAX_STONES."""
     if by_ref:
         return dict(CAPS_BY_REFERENCE)
-    return {"trees": MAX_TREES, "distant_trees": 0, "grass": MAX_GRASS, "shrub": MAX_SHRUBS, "stone": MAX_STONES}
+    return {"trees": MAX_TREES, "distant_trees": 0, "grass": MAX_GRASS, "shrub": MAX_SHRUBS, "hedge": MAX_HEDGES,
+            "stone": MAX_STONES}  # fmt: skip
 
 
 def tree_template(name: str) -> str:
@@ -765,21 +794,24 @@ def place(
             if t["height"] < MIN_TREE_H:
                 continue
             rng = _rng(t["x"], t["y"])
-            name = pick_mesh(kinds, t["kind"], t["height"], t["crown_r"], rng)
+            # bocage: only trees explicitly mapped as conifers by landcover/landuse stay conifer; unmapped fallback
+            # conifers (e.g. narrow watershed crowns in hedges/woods) become deciduous broadleaf
+            kind = "broadleaf" if style == "bocage" and t["kind"] == "conifer" and not t.get("mapped") else t["kind"]
+            name = pick_mesh(kinds, kind, t["height"], t["crown_r"], rng)
             m = TREE_MESHES[name]
             mh, hx, hy = m.height, m.hx, m.hy
             scale = float(np.clip(t["height"] / mh, *SCALE_RANGE))
             yaw = float(rng.uniform(0, 2 * np.pi))
             if t.get("planted"):
-                rows.append((t, name, scale, yaw, False))
+                rows.append((t, name, scale, yaw, False, kind))
                 continue
             if dd - max(hx, hy) * scale * np.sqrt(2) > cfg.max_distance_m:  # wholly beyond the limit
                 if by_ref and dd <= cfg.far_trees_m:  # a far tree: as found, no collider (build_objects)
-                    rows.append((t, name, scale, yaw, True))
+                    rows.append((t, name, scale, yaw, True, kind))
                 else:
                     left["too far"] += 1
                 continue
-            rows.append((t, name, scale, yaw, False))
+            rows.append((t, name, scale, yaw, False, kind))
         # the near ones cleared of the road all at once (fit_trees: one edge query per step for them all)
         near = [i for i, r in enumerate(rows) if not r[4] and not r[0].get("planted")]
         fits = {}
@@ -789,13 +821,13 @@ def place(
                                    ext[:, 1], np.array([rows[i][2] for i in near]), np.array([rows[i][3] for i in near]),
                                    np.full(len(near), need))  # fmt: skip
             fits = {i: (float(a), float(b)) if k else None for i, a, b, k in zip(near, s, yaw, ok)}
-        for i, (t, name, scale, yaw, far) in enumerate(rows):
+        for i, (t, name, scale, yaw, far, kind) in enumerate(rows):
             fit = (scale, yaw) if far or t.get("planted") else fits[i]
             if fit is None:
                 left["too close"] += 1
                 continue
             out_t.append({"x": t["x"], "y": t["y"], "ground": t["ground"], "mesh": name, "scale": round(fit[0], 4),
-                          "yaw": round(fit[1], 4), "kind": t["kind"], **({"far": True} if far else {}),
+                          "yaw": round(fit[1], 4), "kind": kind, **({"far": True} if far else {}),
                           **({"planted": True} if t.get("planted") else {})})  # fmt: skip
     if out_t:
         out_t = _cap_trees(out_t, edge, caps(by_ref), left)
@@ -980,7 +1012,7 @@ def place_cover(
     clearance = max(cfg.clearance_m, SCENERY_CLEARANCE_M) + SAFETY
     style = palette_name(stage)
     zones = ("edge", "near", "mid", "far")
-    out = {"grass": [], "shrub": [], "stone": [], "zones": dict.fromkeys(zones, 0),
+    out = {"grass": [], "shrub": [], "hedge": [], "stone": [], "zones": dict.fromkeys(zones, 0),
            "left_out": {"too close": 0, "on a side road": 0, "over the limit": 0}}  # fmt: skip
     if not cfg.ground_cover or not cover:
         return out
@@ -989,6 +1021,8 @@ def place_cover(
     far = FAR_GRASS.get(style, FAR_GRASS["mediterranean"])
     dens = cfg.grass_density if cfg.grass_density in GRASS_KEEP else "normal"
     stone_meshes = stones()
+    shrub_meshes = SHRUB_PALETTES.get(style, SHRUBS)
+    hedge_meshes = HEDGE_PALETTES.get(style, ())
     grass = np.asarray(cover.get("grass", []), float).reshape(-1, 4)
     if len(grass):
         far_off = edge(grass[:, :2]) > EDGE_M
@@ -999,7 +1033,7 @@ def place_cover(
     else:
         low = grass
     for kind, pts in (("grass", grass), ("low", low), ("stone", cover.get("stone", [])),
-                      ("shrub", cover.get("shrub", []))):  # fmt: skip
+                      ("shrub", cover.get("shrub", [])), ("hedge", cover.get("hedge", []) if hedge_meshes else [])):  # fmt: skip
         if not len(pts) or (kind == "stone" and not stone_meshes):
             continue
         q = np.asarray(pts, float)
@@ -1007,7 +1041,7 @@ def place_cover(
         need = np.full(len(q), clearance)
         if keep_out is not None:
             need = np.maximum(need, keep_out(m, side))
-        lim = cfg.max_distance_m if kind in ("grass", "shrub") else band
+        lim = cfg.max_distance_m if kind in ("grass", "shrub", "hedge") else band
         ok = (along[0] <= m) & (m <= along[1]) & (d <= lim) & (d >= need)
         if kind == "low":  # none moved into the roadside band: it has its own
             ok &= d > EDGE_M
@@ -1018,6 +1052,8 @@ def place_cover(
             keep = np.array([1.0, GRASS_KEEP[dens], GRASS_KEEP[dens], FAR_KEEP[dens]])[zone]
             ok &= _unit(q[:, 0], q[:, 1], 99) < keep
         q, d, need, zone = q[ok], d[ok], need[ok], zone[ok]
+        if not len(q):
+            continue
         x, y = q[:, 0], q[:, 1]
         salt = len(kind)
         yaw = _unit(x, y, salt) * 2 * np.pi
@@ -1054,14 +1090,37 @@ def place_cover(
             mesh = np.minimum((u_mesh * len(mesh_names)).astype(int), len(mesh_names) - 1)
             ext = np.array([stone_meshes[n][1:3] for n in mesh_names])[mesh] / 2
             s = (STONE_SIZE[0] + u_scale * (STONE_SIZE[1] - STONE_SIZE[0])) / np.maximum(ext.max(axis=1) * 2, 1e-3)
+        elif kind == "hedge":
+            mesh_names = list(hedge_meshes)
+            h_chm = np.maximum(q[:, 3], SHRUB_MIN_H)
+            # low hedges (< 2.0 m): compact Wales birch bushes; taller hedgerows: fuller organic bushes
+            low_pool = [i for i, n in enumerate(mesh_names) if n in ("SilverbirchWales07", "SilverbirchWales08")] or [0]
+            hi_pool = [i for i, n in enumerate(mesh_names) if n in ("Silverbirch04", "SilverbirchWales08", "Boxthorn01")] or list(range(len(mesh_names)))
+            low_arr, hi_arr = np.array(low_pool, int), np.array(hi_pool, int)
+            pick_low = low_arr[np.minimum((u_mesh * len(low_arr)).astype(int), len(low_arr) - 1)]
+            pick_hi = hi_arr[np.minimum((u_mesh * len(hi_arr)).astype(int), len(hi_arr) - 1)]
+            mesh = np.where(h_chm < 2.0, pick_low, pick_hi)
+            ext = np.array([(TREE_MESHES[n].hx, TREE_MESHES[n].hy) for n in mesh_names])[mesh]
+            mh = np.array([TREE_MESHES[n].height for n in mesh_names])[mesh]
+            s = np.clip(np.clip(h_chm / mh, 0.55, 1.15) * (0.9 + 0.2 * u_scale), 0.5, 1.25)
         else:
-            mesh_names = list(SHRUBS)
-            mesh = np.minimum((u_mesh * len(SHRUBS)).astype(int), len(SHRUBS) - 1)
-            ext = np.array([(TREE_MESHES[n].hx, TREE_MESHES[n].hy) for n in SHRUBS])[mesh]
-            mh = np.array([TREE_MESHES[n].height for n in SHRUBS])[mesh]
-            s = np.clip(np.maximum(q[:, 3], SHRUB_MIN_H) / mh, *SHRUB_SCALE)
-        # the box clears the road at the yaw drawn: one query for them all (a clump at 0.5 m, a bush as a tree)
-        step = BOX_STEP if kind == "shrub" else 0.5
+            mesh_names = list(shrub_meshes)
+            if shrub_meshes == SHRUBS:
+                mesh = np.minimum((u_mesh * len(mesh_names)).astype(int), len(mesh_names) - 1)
+                mh = np.array([TREE_MESHES[n].height for n in mesh_names])[mesh]
+                s = np.clip(np.maximum(q[:, 3], SHRUB_MIN_H) / mh, *SHRUB_SCALE)
+            else:
+                # pick among the two height-closest temperate bushes so low shrubs stay dense rather than squashed trees
+                cand_h = np.array([TREE_MESHES[n].height for n in mesh_names])
+                target = np.maximum(q[:, 3], SHRUB_MIN_H)
+                order = np.argsort(np.abs(np.log(target[:, None] / cand_h[None, :])), axis=1)
+                k = min(2, len(mesh_names))
+                mesh = order[np.arange(len(q)), np.minimum((u_mesh * k).astype(int), k - 1)]
+                mh = cand_h[mesh]
+                s = np.clip(target / mh, 0.35, 1.25)
+            ext = np.array([(TREE_MESHES[n].hx, TREE_MESHES[n].hy) for n in mesh_names])[mesh]
+        # the box clears the road at the yaw drawn: one query for them all (a clump at 0.5 m, a bush/hedge as a tree)
+        step = BOX_STEP if kind in ("shrub", "hedge") else 0.5
         clear = _ring_clearance(edge, q[:, :2], ext[:, 0] * s, ext[:, 1] * s, yaw, step)
         fine = clear >= need
         if lo is not None:  # a clump too close made smaller: its box's reach towards the road shrinks with it
@@ -1073,7 +1132,7 @@ def place_cover(
                 c2 = _ring_clearance(edge, q[t, :2], ext[t, 0] * s2[t], ext[t, 1] * s2[t], yaw[t], step)
                 fit = np.flatnonzero(t)[c2 >= need[t]]
                 s[fit], fine[fit] = s2[fit], True
-        elif kind == "shrub" and not fine.all():  # turned or made smaller, as a tree
+        elif kind in ("shrub", "hedge") and not fine.all():  # turned or made smaller, as a tree
             f = np.flatnonzero(~fine)
             s2, y2, ok2 = fit_trees(edge, q[f, :2], ext[f, 0], ext[f, 1], s[f], yaw[f], need[f])
             f = f[ok2]
@@ -1177,7 +1236,9 @@ def _ditch_keep_out(plan):
     for k in ("left", "right"):
         dug = np.asarray(plan.ditch_depth[k]) > 0
         fin = getattr(plan, "ditch_finish", {}).get(k, np.full(len(dug), None, dtype=object))
-        w[k] = np.where(dug, np.where(fin == "earth", 0.0, np.where(fin == "gravel", VERGE, VERGE + DITCH_KEEP)), 0.0)
+        sw = np.asarray(getattr(plan, "sidewalk", {}).get(k, np.zeros(len(dug), dtype=bool)), dtype=bool)
+        base = np.where(dug, np.where(fin == "earth", 0.0, np.where(fin == "gravel", VERGE, VERGE + DITCH_KEEP)), 0.0)
+        w[k] = np.where(sw, VERGE + DITCH_KEEP, base)
     if not any(v.any() for v in w.values()):
         return None
 
@@ -1238,7 +1299,7 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
     on = stage.config.scenery.enabled  # off: the trees planted by hand only
     trees, blds = load(stage) if on else ([], [])
     cover_pts = load_cover(stage) if on else {}
-    found = bool(trees or blds or any(cover_pts.get(k) for k in ("grass", "shrub", "stone")))
+    found = bool(trees or blds or any(cover_pts.get(k) for k in ("grass", "shrub", "hedge", "stone")))
     by_hand = planted(stage)
     if not found and not by_hand:
         return None, {}, None
@@ -1254,7 +1315,7 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
     on_road = _road_areas(stage) if road_mesh is None else _drawn_roads(road_mesh, edge)
     cover = place_cover(stage, cover_pts, edge, along, by_ref, _ditch_keep_out(roadside), on_road,
                         _walls(roadside), loose)  # fmt: skip
-    placed["cover"] = {k: cover[k] for k in ("grass", "shrub", "stone")}
+    placed["cover"] = {k: cover[k] for k in ("grass", "shrub", "hedge", "stone")}
     placed["grass_zones"] = cover["zones"]
     for k, v in cover["left_out"].items():
         placed["left_out"][f"ground cover {k}"] = v
@@ -1310,9 +1371,9 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
                                         "rotation": yaw_quat(b["angle"]),
                                         "scale": [round(b["length"], 3), round(tall, 3), round(b["width"], 3)],
                                         "matrix": None}})  # fmt: skip
-    sink = {"grass": GRASS_SINK, "shrub": 0.1, "stone": None}
+    sink = {"grass": GRASS_SINK, "shrub": 0.1, "hedge": 0.25, "stone": None}
     stone_meshes = stones()
-    for kind in ("grass", "shrub", "stone"):
+    for kind in ("grass", "shrub", "hedge", "stone"):
         cs = cover[kind]
         if not cs:
             continue
@@ -1338,7 +1399,7 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
         for i, c in enumerate(cs):
             if kind == "grass":
                 path, top = GROUND_COVER[c["mesh"]].path, GROUND_COVER[c["mesh"]].top
-            elif kind == "shrub":
+            elif kind in ("shrub", "hedge"):
                 path, top = TREE_MESHES[c["mesh"]].path, TREE_MESHES[c["mesh"]].height
             else:
                 st = stone_meshes[c["mesh"]]
@@ -1400,13 +1461,16 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
             "facades": sum(b.get("facade") is not None for b in placed["buildings"]),
             "grass": len(cover["grass"]),
             "shrubs": len(cover["shrub"]),
+            "hedges": len(cover["hedge"]),
             "stones": len(cover["stone"]),
             "left_out": placed["left_out"],
             "mod_bytes": mod_bytes(
                 {
                     "trees": Counter(t["mesh"] for t in placed["trees"]),
                     "houses": Counter(b["house"]["name"] for b in placed["buildings"] if b.get("house") is not None),
-                    "ground_cover": Counter(c["mesh"] for k in ("grass", "shrub", "stone") for c in cover[k]),
+                    "ground_cover": Counter(
+                        c["mesh"] for k in ("grass", "shrub", "hedge", "stone") for c in cover[k]
+                    ),
                 },
                 by_ref,
             ),

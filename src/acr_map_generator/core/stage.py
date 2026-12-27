@@ -407,9 +407,11 @@ ROADSIDE_KINDS = (
     "parapet",
     "wall",
     "rockface",
+    "sidewalk",
     "wire_fence",
     "wooden_fence",
     "barbed_net",
+    "hedge",
     "crowd_barrier_line",
     "tape_line",
     "barbed_wire",
@@ -428,7 +430,7 @@ class RoadsideRun(_Strict):
     # tape_line: the rally day's tape on its poles along the road, by hand only too; barbed_wire: the game's barbed wire
     # on branches or wooden posts, as the tape; safety_net: the game's orange safety netting on wooden stakes, as the tape
     kind: Literal[
-        "ditch", "guardrail", "parapet", "wall", "rockface", "wire_fence", "wooden_fence", "barbed_net",
+        "ditch", "guardrail", "parapet", "wall", "rockface", "sidewalk", "wire_fence", "wooden_fence", "barbed_net", "hedge",
         "crowd_barrier_line", "tape_line", "barbed_wire", "safety_net",
     ]  # fmt: skip
     side: Literal["left", "right"]
@@ -529,7 +531,7 @@ SCENERY_DISTANCES: tuple[int, ...] = (15, 30, 60, 100, 150, 250)
 # reads (out to about 255 m at 240: several times the work of the near trees alone)
 SCENERY_FAR_TREES: tuple[int, int, int] = (100, 240, 10)
 SCENERY_CLEARANCE_M = 0.30  # the least room between the road's edge and any tree or building (the rule)
-SCENERY_PALETTES: tuple[str, ...] = ("auto", "mediterranean", "temperate", "boreal")
+SCENERY_PALETTES: tuple[str, ...] = ("auto", "mediterranean", "temperate", "bocage", "boreal")
 # the app's choices for [scenery] cover_band_m (m beyond the road's edge the grass reaches; the verge's 4 m always)
 SCENERY_COVER_BANDS: tuple[int, ...] = (6, 12, 25, 50)
 SCENERY_GRASS_DENSITIES: tuple[str, ...] = ("sparse", "normal", "dense")
@@ -555,7 +557,7 @@ class SceneryConfig(_Strict):
     clearance_m: float = Field(default=SCENERY_CLEARANCE_M, ge=SCENERY_CLEARANCE_M, le=5.0)
     # the game's trees, grasses and houses to draw them with (export/scenery.PALETTES, HOUSE_STYLES, GRASS_MIX); auto:
     # by the stage's country
-    palette: Literal["auto", "mediterranean", "temperate", "boreal"] = "auto"
+    palette: Literal["auto", "mediterranean", "temperate", "bocage", "boreal"] = "auto"
     # grass clumps, bushes and stones beside the road (decoration, driven through) and bare rock on the ground
     ground_cover: bool = True
     cover_band_m: float = Field(default=12.0, ge=2.0, le=50.0)  # m beyond the road's edge the grass and stones reach

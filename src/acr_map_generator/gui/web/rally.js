@@ -305,7 +305,9 @@ const rallyGlyph = (kind, model) =>
     ? rallyPicture(kind)
     : RALLY_WAYS[model]
       ? `<svg viewBox="0 0 20 20" fill="currentColor">${RALLY_WAYS[model]}</svg>`
-      : `<svg viewBox="0 0 20 20"><text x="10" y="${model.length > 2 ? 14 : 15.5}" text-anchor="middle" font-size="${model.length > 2 ? 11.5 : 15}" font-weight="800" fill="currentColor">${model}</text></svg>`;
+      : /^\d/.test(model)
+        ? `<svg viewBox="0 0 20 20"><text x="10" y="${model.length > 2 ? 14 : 15.5}" text-anchor="middle" font-size="${model.length > 2 ? 11.5 : 15}" font-weight="800" fill="currentColor">${model}</text></svg>`
+        : rallyPicture(kind);
 const rallyPicture = (kind) =>
   SIGN_ART[kind]
     ? `<svg viewBox="2 0 16 16" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${SIGN_ART[kind]}</svg>`
@@ -328,7 +330,7 @@ rally.icon = function (o, picked) {
   const d = RALLY[o.kind];
   const cat = RALLY_CATEGORIES[rallyCategory(o.kind)] || { color: d.color, ink: "#fff" };
   const sel = picked ? " sel" : "";
-  const nose = ["cone", "hay_bale", "hay_bale_standing", "straw_bale", "straw_bale_standing", "corner_cut", "canopy_tent"].includes(o.kind) ? "" : "<i></i>";
+  const nose = ["cone", "hay_bale", "hay_bale_standing", "straw_bale", "straw_bale_standing", "corner_cut", "canopy_tent", "power_pole", "straw_stack"].includes(o.kind) ? "" : "<i></i>";
   const turn = `rotate(${o.heading || 0}deg)`;
   if (map.getZoom() < RALLY_FAR) return L.divIcon({ className: `rally-mk rk-dot${sel}`, iconSize: [20, 20], html: `<b style="background:${cat.color}"></b>` });
   const px = 1 / metresPerPixel();
@@ -442,11 +444,20 @@ rally.drawHandle = function (o, i, mk) {
 rally.metres = (pts) => pts.slice(1).reduce((a, p, i) => a + map.distance(pts[i], p), 0);
 // a line as it looks on the map, without what takes the mouse: the tape in its colours (a plain one edged in
 // white), the crowd barriers as those beside the road, ticked where they meet (boxes.js too)
-rally.lineLook = ({ kind, color }, pts, opts = {}) => {
+rally.lineLook = ({ kind, color, model }, pts, opts = {}) => {
   const o = { interactive: false, lineCap: "butt", ...opts };
-  return kind === "tape"
-    ? [L.polyline(pts, { ...o, color: "#fff", weight: 5 }), L.polyline(pts, { ...o, color: TAPE_COLORS[color || ""], ...(color ? { weight: 3 } : { weight: 5, dashArray: "7 7" }) })]
-    : [L.polyline(pts, { ...o, color: RALLY[kind].casing, weight: 6 }), L.polyline(pts, { ...o, color: RALLY[kind].color, weight: 3, dashArray: "9 2" })];
+  if (kind === "tape")
+    return [L.polyline(pts, { ...o, color: "#fff", weight: 5 }), L.polyline(pts, { ...o, color: TAPE_COLORS[color || ""], ...(color ? { weight: 3 } : { weight: 5, dashArray: "7 7" }) })];
+  if (kind === "bocage_hedge")
+    return [
+      L.polyline(pts, { ...o, color: RALLY[kind].casing, weight: model === "airy" ? 6 : 8 }),
+      L.polyline(pts, { ...o, color: model === "airy" ? "#81c784" : RALLY[kind].color, weight: model === "airy" ? 3 : 4, dashArray: model === "airy" ? "4 6" : "6 3" }),
+    ];
+  if (kind === "gravel_cut")
+    return [L.polyline(pts, { ...o, color: RALLY[kind].casing, weight: 7 }), L.polyline(pts, { ...o, color: RALLY[kind].color, weight: 4, dashArray: "2 5" })];
+  if (kind === "power_line")
+    return [L.polyline(pts, { ...o, color: RALLY[kind].casing, weight: 5 }), L.polyline(pts, { ...o, color: RALLY[kind].color, weight: 2.5, dashArray: "12 4" })];
+  return [L.polyline(pts, { ...o, color: RALLY[kind].casing, weight: 6 }), L.polyline(pts, { ...o, color: RALLY[kind].color, weight: 3, dashArray: "9 2" })];
 };
 rally.drawLine = function (o, i) {
   const { name } = RALLY[o.group ? GROUP_KIND : o.kind];
@@ -523,7 +534,8 @@ rally.pick = function (i) {
 };
 // the tool that puts one at a click (not a line's), while it is on: its rally.adding
 rally.placing = () => (rally.adding && !rally.adding.pts ? rally.adding : null);
-rally.toolHasCard = () => !!(rally.placing() || planting.adding);
+rally.lineHasCard = () => !!(rally.adding && rally.adding.pts && rally.choices(rally.adding.kind));
+rally.toolHasCard = () => !!(rally.placing() || rally.lineHasCard() || planting.adding);
 // a card in the box: its × ends the tool it is of, or closes the one picked's
 rally.showCard = function (name, color, rows) {
   const close = el("button", { className: "close", textContent: "×", title: t("props.card.close") });
@@ -611,7 +623,10 @@ rally.card = function (i) {
       if (!own) rows.splice(1, 0, el("div", { className: "muted small", textContent: t("props.card.livery.none") }));
     } else if (names.length > 1) {
       // another model keeps the colour where it has it
-      rows.unshift(rally.modelGrid(names, look.model, (model) => change({ model, color: models[model].includes(look.paint) ? look.paint : models[model][0] }, "props.did.model")));
+      rows.unshift(rally.modelGrid(names, look.model, (model) => {
+        const color = models[model].includes(look.paint) ? look.paint : models[model][0];
+        change(color ? { model, color } : { model }, "props.did.model");
+      }));
     }
   }
   if (d.upright) {
@@ -696,13 +711,15 @@ rally.startAdd = function (kind, like = null) {
   rally.closeCard();
   // the last one made; a vehicle's stay open: by chance (rally.nextLook)
   if (!model && rally.choices(kind) && !RALLY_CARS.includes(kind)) ({ model, paint: color } = rally.looks({ kind, ...rally.last[kind] }));
-  rally.adding = RALLY_LINES.includes(kind) ? { kind, color, pts: [], rubber: null } : { kind, turn, model, color, at: null };
+  rally.adding = RALLY_LINES.includes(kind) ? { kind, model, color, pts: [], rubber: null } : { kind, turn, model, color, at: null };
   if (rally.placing()) {
     rally.nextLook();
     rally.toolCard();
     rally.ghost.addTo(map);
     map.on("mouseout", rally.ghostOff);
     map.on("zoomend", rally.ghostDraw); // its size there
+  } else if (rally.lineHasCard()) {
+    rally.toolCard();
   }
   terrain.addButtons().forEach((b) => b.classList.toggle("active", b.dataset.add === kind));
   map.getContainer().style.cursor = "crosshair";
@@ -748,7 +765,7 @@ rally.finishLine = function () {
   if (a.rubber) map.removeLayer(a.rubber);
   const line = a.pts;
   Object.assign(a, { pts: [], rubber: null });
-  rally.change((list) => list.push({ kind: a.kind, line, ...(a.color ? { color: a.color } : {}) }), t("props.did.lineAdded", { name: RALLY[a.kind].name }));
+  rally.change((list) => list.push({ kind: a.kind, line, ...(a.model ? { model: a.model } : {}), ...(a.color ? { color: a.color } : {}) }), t("props.did.lineAdded", { name: RALLY[a.kind].name }));
 };
 rally.cancelAdd = function (quiet) {
   const a = rally.adding;
@@ -760,6 +777,8 @@ rally.cancelAdd = function (quiet) {
     map.off("mouseout", rally.ghostOff);
     map.off("zoomend", rally.ghostDraw);
     rally.box.hidden = true; // the tool's card
+  } else if (rally.choices(a.kind)) {
+    rally.box.hidden = true; // the line tool's model card
   }
   map.off("click", rally.addClick);
   map.off("mousemove", rally.addMove);
@@ -779,7 +798,8 @@ rally.nextLook = function () {
   if (a.kind === GROUP_KIND) a.seed = rally.newSeed();
   if (models) {
     const model = a.model || any(Object.keys(models));
-    a.next = { model, color: a.color || any(models[model]) };
+    const color = a.color || any(models[model]);
+    a.next = color ? { model, color } : { model };
   }
 };
 // what a click there puts: one object, or a group's; there: terrain.at of it
@@ -826,11 +846,12 @@ rally.turnNext = function (by) {
 // the tool's card: what the next ones are, and how far they are turned from the way they look by themselves
 rally.toolCard = function () {
   const a = rally.adding;
+  const isLine = !!a.pts;
   const rows = [];
   const again = () => {
-    rally.nextLook();
+    if (!isLine) rally.nextLook();
     rally.toolCard();
-    rally.ghostDraw();
+    if (!isLine) rally.ghostDraw();
   };
   const models = rally.choices(a.kind);
   if (a.kind === GROUP_KIND) rows.push(rally.countRow(rally.groupSize, again));
@@ -860,23 +881,25 @@ rally.toolCard = function () {
       rows.push(colours);
     }
   }
-  const turn = el("div", { className: "row tight rally-turns", title: t("props.card.turn.title") }, t("props.card.turn"), " ", el("output", { textContent: turnText(a.turn) }));
-  for (const by of [-WHEEL_TURN, WHEEL_TURN]) {
-    const b = el("button", { textContent: `${by < 0 ? "−" : "+"}${WHEEL_TURN}°` });
-    b.onclick = () => rally.turnNext(by);
-    turn.append(b);
+  if (!isLine) {
+    const turn = el("div", { className: "row tight rally-turns", title: t("props.card.turn.title") }, t("props.card.turn"), " ", el("output", { textContent: turnText(a.turn) }));
+    for (const by of [-WHEEL_TURN, WHEEL_TURN]) {
+      const b = el("button", { textContent: `${by < 0 ? "−" : "+"}${WHEEL_TURN}°` });
+      b.onclick = () => rally.turnNext(by);
+      turn.append(b);
+    }
+    const none = el("button", { textContent: t("props.card.turn.reset"), title: t("props.card.turn.reset.title"), disabled: !a.turn });
+    none.onclick = () => rally.turnNext(null);
+    turn.append(none);
+    rows.push(turn);
   }
-  const none = el("button", { textContent: t("props.card.turn.reset"), title: t("props.card.turn.reset.title"), disabled: !a.turn });
-  none.onclick = () => rally.turnNext(null);
-  turn.append(none);
-  rows.push(turn);
   rally.showCard(RALLY[a.kind].name, cardColor(a.kind), rows);
 };
 // one more like this one (a group: as many people), turned from the road as it is
 rally.oneMore = function (i) {
   rally.settle();
   const o = rally.data.objects[i];
-  if (o.line && !o.group) return rally.startAdd(o.kind, { color: o.color });
+  if (o.line && !o.group) return rally.startAdd(o.kind, { model: o.model, color: o.color });
   const kind = o.group ? GROUP_KIND : o.kind;
   const frame = o.group ? rally.groupFrame(rally.members(i).map((k) => rally.data.objects[k])) : { at: o.at, heading: o.heading || 0 };
   if (o.group) rally.groupSize = groupCount(frame.n);
@@ -983,5 +1006,5 @@ onLanguage(() => {
   rally.show(o);
   const picked = rally.hl !== null && rally.data.objects[rally.hl];
   if (picked && !rally.box.hidden) rally.card(rally.hl);
-  if (rally.placing()) rally.toolCard();
+  if (rally.placing() || rally.lineHasCard()) rally.toolCard();
 });

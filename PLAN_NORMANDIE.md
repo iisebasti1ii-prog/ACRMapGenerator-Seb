@@ -45,7 +45,9 @@ Document de passation technique pour reprendre le travail sur **PC Windows** (av
 
 ## 2. Feuille de route validée (à exécuter dans l’ordre)
 
-### Étape 1 — Végétation normande & Haies bocagères *(priorité immédiate)*
+### Étape 1 — Végétation normande & Haies bocagères *(terminée — `v0.13.0-normandie.1`)*
+
+> **Statut (2026-12-27)** : Étape 1 complétée et livrée dans `v0.13.0-normandie.1` (voir `CHANGELOG.md`) : palette `bocage` + BD TOPO `zone_de_vegetation`, haies organiques (automatiques, bord de route et placement libre `dense`/`airy`), gravillons de corde sale roulables (`gravel_cut`, 4 modèles), lignes électriques avec fils en chaînette (`power_line`, 4 modèles), props ruraux & signalisation française J1/J4, et trottoirs roulables bordure béton + plateau asphalte (`sidewalk`). Prochaine étape : **Étape 2** (bâtiments LOD2 & bibliothèque `.glb`/`.dds`).
 
 1. **Inspection des assets ACR sur le PC Windows** :
    - Utiliser `acr-ref` (et/ou `CUE4Parse` via les outils de `builder/`) sur l’installation locale d’ACR pour lister et mesurer :

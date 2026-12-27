@@ -49,7 +49,17 @@ from scipy.spatial import cKDTree
 from ..core.curve import arc_length, left_normals, resample
 from .game_assets import GameMesh
 from .ir_objects import box, collider, game_mesh, quads, quat, template, unique_ids, yaw_quat
-from .terrain_mesh import DITCH_RISE, GRADE_REACH, GRADE_SLOPE, LIP_FULL, LIP_NONE, VERGE, VERGE_MID, VergeProfile
+from .terrain_mesh import (
+    CURB_WIDTH,
+    DITCH_RISE,
+    GRADE_REACH,
+    GRADE_SLOPE,
+    LIP_FULL,
+    LIP_NONE,
+    VERGE,
+    VERGE_MID,
+    VergeProfile,
+)
 
 STEP = 2.0  # m between the samples the rules read (the centreline's spacing)
 OFFSETS = np.arange(0.5, 8.01, 0.5)  # m beyond the road edge where the terrain is read
@@ -189,6 +199,8 @@ class LineProp:
     feet: float = 0.0  # m to either side of its line: its feet, on the ground both (0: posts in the ground)
     post: str | None = None  # the game's StaticMesh of a post standing at each piece's ends (its own template), or none
     post_height: float = 0.0  # m: the post's collider
+    rotation: tuple[float, float, float, float] = (0.0, 0.0, 0.0, 1.0)  # template-frame turn of the game's mesh
+    decor: bool = False  # drawn and driven through (no collider, e.g. a hedge)
 
 
 # Measured with acr-ref mesh-uv: the Alsace wire fence module is 2.0 m (x 0..2, a dark green post at x 0, hexagonal
@@ -215,6 +227,23 @@ LINE_PROPS = {
         post="/Game/Props/Fences/SmallFencesA/SM_SM_SmallFencesWoodSqPole", post_height=0.98,
     ),
 }  # fmt: skip
+# Organic bocage hedgerow ([roadside] hedge): overlapping native bushes instead of trimmed SM_Hedge boxes
+SIDEWALK_KIND = "sidewalk"
+SIDEWALK_HEIGHT = 0.14  # m above road edge: raised concrete-curb + asphalt sidewalk
+SIDEWALK_CURB_W = CURB_WIDTH  # m beyond road edge: outer edge of the concrete curb stone
+SIDEWALK_TAPER = 2.0  # m: short drop-curb ramp ("bateau") at both ends of a sidewalk run
+HEDGE_KIND = "hedge"
+HEDGE_TEMPLATE = "acrmg_hedge_"
+HEDGE_OFFSET = VERGE + 0.5
+HEDGE_STEP = 2.2
+HEDGE_SINK = 0.25
+HEDGE_BUSHES: dict[str, tuple[str, float, float]] = {
+    # name -> (UE mesh path, native height m, half-radius m)
+    "Silverbirch04": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch04", 4.1, 2.8),
+    "SilverbirchWales07": ("/Game/Foliage/Trees/SilverbirchWales/SM_SilverbirchWales07", 1.7, 0.8),
+    "SilverbirchWales08": ("/Game/Foliage/Trees/SilverbirchWales/SM_SilverbirchWales08", 2.8, 1.1),
+    "Boxthorn01": ("/Game/Foliage/Trees/Boxthorn/SM_Boxthorn01", 3.5, 2.0),
+}
 POST_TEMPLATE = "_post"  # LINE_TEMPLATE + kind + this: a line prop's post
 POST_SIZE = 0.12  # m: a post's collider, square
 # m: a piece goes lower than the ground at its middle by this much at most, so that its lower foot is on the ground
@@ -232,7 +261,7 @@ BARBED_GAP = {"branch": 6.2, "post": 4.3}
 # the game's orange safety netting on wooden stakes, as the tape; m between two stakes at most: the game's median span
 SAFETY_NET = "safety_net"
 NET_GAP = 6.0
-LINE_KINDS = (*LINE_PROPS, TAPE_LINE, BARBED_WIRE, SAFETY_NET)  # placed by hand only
+LINE_KINDS = (*LINE_PROPS, HEDGE_KIND, TAPE_LINE, BARBED_WIRE, SAFETY_NET)  # placed by hand only
 # m: a ditch's lip held down (Plan.lip_hold) fades out as the terrain GRADE_REACH m behind it comes within this much of
 # the graded slope's top there, so the slope always meets the terrain before its reach ends
 LIP_MEET = 0.5
@@ -266,6 +295,7 @@ class Plan:
     # rise per m of the slope from a held lip up to the terrain (NaN: none meets it, or no ditch near), per side and sample (_lip_need)
     lip_need: dict[str, np.ndarray] = field(default_factory=dict)
     level: dict[str, np.ndarray] = field(default_factory=dict)  # bool: level ground for the start's marshals
+    sidewalk: dict[str, np.ndarray] = field(default_factory=dict)  # bool: raised concrete-curb + asphalt sidewalk
 
     def lip_hold(self) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
         """((left, right) hold, (left, right) grade) per sample for terrain_mesh.HeldGround: along a ditch, how much of
@@ -320,33 +350,46 @@ class Plan:
         out = []
         for side in ("left", "right"):
             f = self.ditch_finish.get(side, np.full(n, None, dtype=object))
+            sw = self.sidewalk.get(side, np.zeros(n, dtype=bool))
             hard = {"concrete": "ditch_concrete_hard"} if self.concrete_hard else {}
-            out.append(np.array([None if x is None else DIRT_DITCHES[st] if x == "gravel" and st in DIRT_DITCHES
-                                 else hard.get(x, f"ditch_{x}") for x, st in zip(f, beside)], dtype=object))  # fmt: skip
+            out.append(np.array([
+                "sidewalk" if is_sw and x is None else None if x is None else DIRT_DITCHES[st] if x == "gravel" and st in DIRT_DITCHES
+                else hard.get(x, f"ditch_{x}")
+                for x, st, is_sw in zip(f, beside, sw)
+            ], dtype=object))  # fmt: skip
         return out[0], out[1]
 
     def verge_mid(self) -> tuple[VergeProfile, VergeProfile]:
         """(left, right) verge profile per sample for terrain_mesh: the ditches (rounded, wandering, faded at the ends
-        of a run), the level shoulder under guardrails and in the start area (fading out beyond them), nothing elsewhere."""
+        of a run), the level shoulder under guardrails and in the start area (fading out beyond them), raised sidewalks
+        (concrete curb + asphalt deck, with a short drop-curb ramp at the ends), nothing elsewhere."""
         out = []
         n_fade = int(round(SHOULDER_TAPER / STEP))
+        n_sw = max(1, int(round(SIDEWALK_TAPER / STEP)))
         for side in ("left", "right"):
             dz, om, w = np.full(len(self.s), np.nan), np.full(len(self.s), VERGE_MID), np.zeros(len(self.s))
             d = self.ditch_depth[side] > 0
             dz[d], om[d], w[d] = -self.ditch_depth[side][d], self.ditch_om[side][d], self.ditch_w[side][d]
             g = self.guardrail[side] | self.parapet.get(side, np.zeros(len(self.s), dtype=bool))  # both: a shoulder
-            lev = self.level.get(side, np.zeros(len(self.s), dtype=bool)) & ~d & ~g
+            sw = self.sidewalk.get(side, np.zeros(len(self.s), dtype=bool)) & ~d & ~g & ~self.excluded[side]
+            lev = self.level.get(side, np.zeros(len(self.s), dtype=bool)) & ~d & ~g & ~sw
             dz[lev], om[lev], w[lev] = SHOULDER_DZ, START_OM, 1.0
             if self.excluded[side].any():  # fading out towards a side road's mouth, whose verge is the plain one
                 w[lev] = np.minimum(distance_transform_edt(~self.excluded[side]) / (n_fade + 1), 1.0)[lev]
-            free = ~d & ~g & ~lev & ~self.excluded[side]
+            free = ~d & ~g & ~lev & ~sw & ~self.excluded[side]
             for a, b in _runs(g | lev):
                 for k in range(1, n_fade + 1):  # beyond each end, while nothing else is there
                     for i in (a - k, b + k):
                         if 0 <= i < len(g) and free[i] and 1 - k / (n_fade + 1) > w[i]:
                             mid = START_OM if lev[a if i < a else b] else VERGE_MID
                             dz[i], om[i], w[i] = SHOULDER_DZ, mid, 1 - k / (n_fade + 1)
+            for a, b in _runs(sw):
+                for k in range(1, n_sw + 1):
+                    for i in (a - k, b + k):
+                        if 0 <= i < len(sw) and free[i] and 1 - k / (n_sw + 1) > w[i]:
+                            dz[i], om[i], w[i] = SIDEWALK_HEIGHT, SIDEWALK_CURB_W, 1 - k / (n_sw + 1)
             dz[g], om[g], w[g] = SHOULDER_DZ, VERGE_MID, 1.0
+            dz[sw], om[sw], w[sw] = SIDEWALK_HEIGHT, SIDEWALK_CURB_W, 1.0
             out.append(VergeProfile(dz, om, w))
         return out[0], out[1]
 
@@ -583,7 +626,7 @@ def plan_roadside(
     min_slope = np.tan(np.radians(cfg.wall_min_slope_deg))
     rock_slope = np.tan(np.radians(cfg.rockface_min_slope_deg))
     ditch, ditch_om, ditch_w, ditch_fin, guard, wall, excluded = {}, {}, {}, {}, {}, {}, {}
-    parapet, rockface, lip_rise, lip_far, lip_need = {}, {}, {}, {}, {}
+    parapet, rockface, sidewalk, lip_rise, lip_far, lip_need = {}, {}, {}, {}, {}, {}
     tree = on_tarmac = None
     if tarmac is not None and np.any(tarmac):  # faded in and out where the surface changes, as a ditch at its ends
         win_t = int(round(DITCH_TAPER / STEP)) | 1
@@ -664,6 +707,11 @@ def plan_roadside(
             om = np.where(k, np.clip(reach, *DITCH_OM_RANGE), VERGE_MID)
             dw = _taper(k, int(round(DITCH_TAPER / STEP)))
             fin = np.where(k, np.where(fin == None, cfg.ditch_finish, fin), None)  # noqa: E711 (object array)
+        sw = (given(SIDEWALK_KIND, side) & ~stop) if placed(SIDEWALK_KIND) else np.zeros(n, dtype=bool)
+        if sw.any():
+            d = np.where(sw, 0.0, d)
+            fin = np.where(sw, None, fin)
+        sidewalk[side] = sw
         ditch[side], ditch_om[side], ditch_w[side], ditch_fin[side] = d, om, dw, fin
         if tree is not None:
             # along the ditches and the 3 samples past their ends that lip_slope and HeldGround even out over
@@ -715,6 +763,7 @@ def plan_roadside(
         rockface=rockface, concrete_hard=cfg.ditch_concrete_hard, edge_strip=strip, lip_rise=lip_rise,
         lip_far=lip_far, tarmac=on_tarmac, lip_need=lip_need,
         level={side: area & ~mouths[side] for side in SIDES},
+        sidewalk=sidewalk,
     )  # fmt: skip
     for side in SIDES:
         for kind, mask in (
@@ -723,6 +772,7 @@ def plan_roadside(
             ("parapet", parapet[side]),
             ("wall", wall[side] > 0),
             ("rockface", rockface[side] > 0),
+            (SIDEWALK_KIND, sidewalk[side]),
         ):
             for a, b in _runs(mask):
                 r = {"kind": kind, "side": side, "from_m": float(s[a]), "to_m": float(s[b])}
@@ -912,15 +962,25 @@ def templates() -> dict:
             "sStone",
             WALL_WALL,
         ),
-        # a line of the game's pieces: its mesh moved to run from 0 to seg, a box over the whole piece
+        # a line of the game's pieces: its mesh moved to run from 0 to seg, a box over the whole piece (or decor)
         **{
-            LINE_TEMPLATE + k: tpl(
-                LINE_TEMPLATE + k,
-                (lp.seg, lp.height, lp.thick),
-                (lp.seg / 2, lp.height / 2, 0.0),
-                lp.shape_class,
-                lp.wall,
-                game_mesh(lp.mesh, position=(lp.shift, 0.0, 0.0)),
+            LINE_TEMPLATE + k: (
+                template(
+                    LINE_TEMPLATE + k,
+                    "acr-map-generator roadside",
+                    [],
+                    game_mesh(lp.mesh, position=(lp.shift, 0.0, 0.0), rotation=lp.rotation),
+                    decor=True,
+                )
+                if lp.decor
+                else tpl(
+                    LINE_TEMPLATE + k,
+                    (lp.seg, lp.height, lp.thick),
+                    (lp.seg / 2, lp.height / 2, 0.0),
+                    lp.shape_class,
+                    lp.wall,
+                    game_mesh(lp.mesh, position=(lp.shift, 0.0, 0.0), rotation=lp.rotation),
+                )
             )
             for k, lp in LINE_PROPS.items()
         },
@@ -936,6 +996,13 @@ def templates() -> dict:
             )
             for k, lp in LINE_PROPS.items()
             if lp.post
+        },
+        # organic bocage hedgerow bushes: drive-through decor, no collider
+        **{
+            HEDGE_TEMPLATE + n: template(
+                HEDGE_TEMPLATE + n, "acr-map-generator roadside", [], game_mesh(path), decor=True
+            )
+            for n, (path, _, _) in HEDGE_BUSHES.items()
         },
         # a boulder: the game's mesh, its plan centred on the origin; a box a little inside its bounds
         **{
@@ -1117,7 +1184,7 @@ def build_objects(
         return np.column_stack([en[:, 0] - ox, z, oy - en[:, 1]])
 
     for r in plan.runs:
-        if r["kind"] == "ditch":
+        if r["kind"] in ("ditch", SIDEWALK_KIND):
             continue
         a, b = max(r["from_m"], s0), min(r["to_m"], s1)
         if b - a < 1.0:
@@ -1159,6 +1226,43 @@ def build_objects(
             en = tape_points(cl, hw, s, r["side"], a, b, r.get("offset_m"))
             if len(en) > 1:
                 lines.append({**r, "from_m": a, "to_m": b, "line": en.tolist()})
+            continue
+        if r["kind"] == HEDGE_KIND:  # organic multi-bush hedgerow, drive-through decor
+            rng = np.random.default_rng(_seed(f"hedge {r['side']} {r['from_m']:.0f}"))
+            names = list(HEDGE_BUSHES)
+            t = np.arange(a, b + 0.1, HEDGE_STEP)
+            if len(t) < 2:
+                t = np.array([a, b])
+            offs = r.get("offset_m", HEDGE_OFFSET) + rng.uniform(-0.25, 0.25, len(t))
+            en_pts, z_edges = [], []
+            for ti, oi in zip(t, offs):
+                en_i, z_i, _ = point(np.array([ti]), sg, float(oi))
+                en_pts.append(en_i[0])
+                z_edges.append(float(z_i[0]))
+            en = np.array(en_pts, float)
+            z = on_built(en, np.array(z_edges, float)) - HEDGE_SINK
+            wave = 2.0 + 0.5 * np.sin(t * 0.17) + rng.uniform(-0.3, 0.3, len(t))
+            for i, (_ti, p_en, zi, target_h) in enumerate(zip(t, en, z, wave)):
+                bname = names[int(rng.integers(len(names)))]
+                _, native_h, _ = HEDGE_BUSHES[bname]
+                sc = round(float(np.clip(target_h / native_h, 0.65, 1.15)), 3)
+                tpl = HEDGE_TEMPLATE + bname
+                used.add(tpl)
+                instances.append(
+                    {
+                        "id": f"hedge_{r['side']}_{int(a)}_{i}",
+                        "template": tpl,
+                        "kind": "basic",
+                        "tag": None,
+                        "transform": {
+                            "position": [round(float(p_en[0] - ox), 3), round(float(zi), 3), round(float(oy - p_en[1]), 3)],
+                            "rotation": yaw_quat(float(rng.uniform(0.0, 2.0 * np.pi))),
+                            "scale": [sc, sc, sc],
+                            "matrix": None,
+                        },
+                    }
+                )
+            lines.append({**r, "from_m": a, "to_m": b, "line": en.tolist()})
             continue
         if r["kind"] in LINE_PROPS:  # the game's pieces end to end, each standing on the ground under its ends
             lp = LINE_PROPS[r["kind"]]
@@ -1266,6 +1370,9 @@ def build_objects(
         if LINE_TEMPLATE + k + POST_TEMPLATE in used:
             mesh, mat = post_mesh(lp.post_height)
             meshes[LINE_TEMPLATE + k + POST_TEMPLATE] = (*mesh, mat)
+    for n, (_path, h, rad) in HEDGE_BUSHES.items():
+        if HEDGE_TEMPLATE + n in used:  # previews only: the builder draws the game's bush
+            meshes[HEDGE_TEMPLATE + n] = (*box(-rad, rad, 0.0, h, -rad, rad), "tree_proxy")
     for n in ROCKS:
         if ROCK_TEMPLATE + n in used:  # previews only: the builder draws the game's
             meshes[ROCK_TEMPLATE + n] = (*rock_mesh(n), "rockface_rock")
@@ -1308,16 +1415,18 @@ def write_preview(path: Path, crs: str, plan: Plan, lines: list[dict], cl: np.nd
     left = left_normals(cl)
     hws = _half_widths(hw)
     for r in plan.runs:
-        if r["kind"] != "ditch":
+        if r["kind"] not in ("ditch", SIDEWALK_KIND):
             continue
         k = (plan.s >= r["from_m"]) & (plan.s <= r["to_m"])
         sg = SIDES[r["side"]]
-        xy = cl[k, :2] + left[k] * (sg * (hws[r["side"]][k] + VERGE_MID))[:, None]
+        off = VERGE_MID if r["kind"] == "ditch" else SIDEWALK_CURB_W + 0.5
+        xy = cl[k, :2] + left[k] * (sg * (hws[r["side"]][k] + off))[:, None]
         if len(xy) > 1:
+            props = {**r, "depth_m": round(float(plan.ditch_depth[r["side"]][k].mean()), 2)} if r["kind"] == "ditch" else r
             feats.append(
                 {
                     "type": "Feature",
-                    "properties": {**r, "depth_m": round(float(plan.ditch_depth[r["side"]][k].mean()), 2)},
+                    "properties": props,
                     "geometry": {"type": "LineString", "coordinates": np.round(xy, 2).tolist()},
                 }
             )
@@ -1503,7 +1612,9 @@ def roadside_view(stage) -> dict:
             "parapet": PARAPET_FOOT,
             "wall": WALL_FOOT,
             "rockface": WALL_FOOT,
+            SIDEWALK_KIND: 0.75,
             **{k: lp.offset for k, lp in LINE_PROPS.items()},
+            HEDGE_KIND: HEDGE_OFFSET,
             TAPE_LINE: TAPE_OFFSET,
             BARBED_WIRE: TAPE_OFFSET,
             SAFETY_NET: TAPE_OFFSET,

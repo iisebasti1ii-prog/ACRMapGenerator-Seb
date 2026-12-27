@@ -605,7 +605,7 @@ def _objects(
     along = any(r.kind in ("tape_line", "barbed_wire", "safety_net") for r in stage.config.roadside.runs or ())
     if stage.config.rally.enabled or along:  # the rally day: signs, tape, spectators
         from .mesh_ground import MeshGround
-        from .rally_objects import stage_objects, write_barbed, write_net, write_tape
+        from .rally_objects import stage_objects, write_barbed, write_net, write_power_wire, write_tape
         from .scenery import merge
 
         ra_obj, ra_mesh, notes, own = stage_objects(stage, road, sec, ground, origin, MeshGround(*mesh, origin), drives)
@@ -627,6 +627,9 @@ def _objects(
             if "safety_net" in ra_obj["rally"]:
                 (out / "render").mkdir(exist_ok=True)
                 write_net(out)
+            if "power_line" in ra_obj["rally"]:
+                (out / "render").mkdir(exist_ok=True)
+                write_power_wire(out)
     if glb is not None:
         from .gltf import write_glb_meshes
 

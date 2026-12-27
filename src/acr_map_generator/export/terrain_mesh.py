@@ -50,6 +50,10 @@ VERGE_MID = 0.6  # m beyond the road edge: the verge's middle point (ditch botto
 # a verge profile dz at or below this (m) is a ditch bottom (ditches are 0.05 m or deeper), above it a shoulder
 # (SHOULDER_DZ -0.03 under guardrails)
 DITCH_BELOW = -0.04
+SIDEWALK_ABOVE = 0.02  # m: verge profile dz above this is a raised sidewalk (concrete curb + asphalt deck)
+CURB_WIDTH = 0.20  # m beyond road edge: outer edge of the concrete curb stone
+CURB_BEVEL = 0.07  # m beyond road edge: horizontal width of the sloped curb face
+SIDEWALK_OUT = 1.10  # m beyond road edge: outer edge of the flat asphalt plateau (blends to terrain at VERGE)
 # A ditch's outer lip (the verge's outer row, VERGE m beyond the edge) held down (HeldGround, export/roadside.py
 # Plan.lip_hold): the terrain model draws a low bank beside the road (a field's edge, a gentle slope) spilling towards
 # it, so the ditch's outer side climbed it. Where the ground there stands up to LIP_FULL m above the road edge, the lip
@@ -116,11 +120,17 @@ def verge_height(o, ze, zt, dz, om=VERGE_MID, w=1.0):
     line = ze + (o / VERGE) * (zt - ze)
     straight = ze + (om / VERGE) * (zt - ze)
     ditch = dz <= DITCH_BELOW
+    sidewalk = dz > SIDEWALK_ABOVE
     zm = np.where(np.isnan(dz), straight, np.where(ditch, np.minimum(ze + dz, straight), ze + dz))
     ti, to = o / om, (o - om) / (VERGE - om)
     inner = ze + (zm - ze) * np.where(ditch, _ease(ti), np.clip(ti, 0.0, 1.0))
     outer = zm + (zt - zm) * np.where(ditch, _ease(to), np.clip(to, 0.0, 1.0))
     prof = np.where(o < om, inner, outer)
+    sw_top = ze + dz
+    sw_face = ze + dz * np.clip(o / CURB_BEVEL, 0.0, 1.0)
+    sw_back = sw_top + (zt - sw_top) * np.clip((o - SIDEWALK_OUT) / (VERGE - SIDEWALK_OUT), 0.0, 1.0)
+    sw_prof = np.where(o <= CURB_BEVEL, sw_face, np.where(o <= SIDEWALK_OUT, sw_top, sw_back))
+    prof = np.where(sidewalk, sw_prof, prof)
     w = np.where(np.isnan(dz), 0.0, np.clip(w, 0.0, 1.0))
     return line + w * (prof - line)
 
@@ -751,10 +761,19 @@ def build_tiles(
                 mats[f"road_{name}"] = np.vstack([mats[f"road_{name}"], tri[k]]) if f"road_{name}" in mats else tri[k]
             off &= ex == None  # noqa: E711
         vg = off & (dc < hc + VERGE)
-        if look_d is not None and vg.any():  # a lined ditch's verge: its own material
+        if look_d is not None and vg.any():  # a lined ditch's or sidewalk's verge: its own material
             lk = np.where(on_left, look_d[0][jc], look_d[1][jc])
             for name in sorted({x for x in lk[vg] if x is not None}):
-                mats[name] = tri[vg & (lk == name) & ~past]
+                sel = vg & (lk == name) & ~past
+                if name == "sidewalk":
+                    curb = sel & ((dc - hc) < CURB_WIDTH)
+                    for mat_name, tris in (("ditch_concrete_hard", tri[curb]), ("road_TarmacSmooth", tri[sel & ~curb])):
+                        if len(tris):
+                            mats[mat_name] = np.vstack([mats[mat_name], tris]) if mat_name in mats else tris
+                else:
+                    tris = tri[sel]
+                    if len(tris):
+                        mats[name] = np.vstack([mats[name], tris]) if name in mats else tris
             vg &= (lk == None) | past  # noqa: E711 (object array)
         if strip_d is not None and vg.any():  # the strip at the road's edge
             e = vg & ~past & (dc - hc < np.where(on_left, strip_d[0][jc], strip_d[1][jc]))

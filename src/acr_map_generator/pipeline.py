@@ -356,7 +356,7 @@ def _scenery_params(st: Stage) -> dict:
     return {"max_distance_m": cfg.max_distance_m, "cover_band_m": cfg.cover_band_m, "far_trees_m": cfg.far_m,
             "edges": read_edges(st.path), "res": sc._cell(st), **consts,
             "provider": _provider(st, "pointcloud"), "landcover": _provider(st, "landcover"),
-            **_files_there(st, "pointcloud")}  # fmt: skip
+            "landuse": _provider(st, "landuse"), **_files_there(st, "pointcloud")}  # fmt: skip
 
 
 def _by_reference() -> bool:
@@ -587,14 +587,23 @@ STEPS: list[Step] = [
     ),
     Step(
         "scenery",
-        ("centreline", "junctions"),  # reads the point cloud itself ({pointcloud}), not the pointcloud step's output
+        ("centreline", "junctions", "landuse"),  # reads the point cloud itself ({pointcloud}), not the pointcloud step's output
         _scenery_params,
         _scenery,
         lambda st: [
             st.area.data_dir / "scenery" / f for f in ("index.json", "trees.json", "buildings.json", "cover.json")
         ],
         code=_code(
-            ("process/scenery.py", "{pointcloud}", "{landcover}", "core/laz.py", "process/pointcloud.py"),
+            (
+                "process/scenery.py",
+                "process/landuse.py",
+                "process/imagery.py",
+                "{pointcloud}",
+                "{landcover}",
+                "{landuse}",
+                "core/laz.py",
+                "process/pointcloud.py",
+            ),
             CENTRELINE_CODE,
         ),
         doc="trees and buildings beside the road, found in a classified LiDAR point cloud ([scenery])",
@@ -662,6 +671,7 @@ STEPS: list[Step] = [
                 "export/scenery.py",
                 "export/facades.py",
                 "process/scenery.py",
+                "process/landuse.py",
                 "process/pointcloud.py",
                 "core/laz.py",
                 "export/game_assets.py",

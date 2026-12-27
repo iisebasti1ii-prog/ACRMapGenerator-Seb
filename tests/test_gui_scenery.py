@@ -84,7 +84,7 @@ def test_scenery_through_the_api(tmp_path, monkeypatch):
 def test_scenery_look_and_grass_choices(tmp_path, monkeypatch):
     s = _session(tmp_path, monkeypatch)
     sc = s.scenery("SS1 Test")
-    assert sc["palettes"] == ["auto", "mediterranean", "temperate", "boreal"]
+    assert sc["palettes"] == ["auto", "mediterranean", "temperate", "bocage", "boreal"]
     assert sc["cover_bands"] == [6, 12, 25, 50] and sc["grass_densities"] == ["sparse", "normal", "dense"]
     assert sc["auto_palette"] in ("mediterranean", "temperate", "boreal") and "country" not in sc["support"]
     assert isinstance(sc["auto_palette_known"], bool)

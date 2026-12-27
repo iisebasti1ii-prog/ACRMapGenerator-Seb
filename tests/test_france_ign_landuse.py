@@ -180,3 +180,25 @@ def test_credit():
 )
 def test_vineyards_by_the_photo(rgb, seen, want):
     assert gc.vineyard_class({"rgb": rgb, "pixels": 10_000, "seen": seen}) == want
+
+
+def test_tree_kind_and_hedges():
+    p = _provider()
+    assert p.classify(_land(WOOD, "Haie")) == ""  # Haie stays excluded from ground_classes
+    assert p.is_hedge(_land(WOOD, "Haie")) is True
+    assert p.is_hedge(_land(WOOD, "Bois")) is False
+    for kind, want in {
+        "Bois": "broadleaf",
+        "Forêt fermée de feuillus": "broadleaf",
+        "Peupleraie": "broadleaf",
+        "Haie": "broadleaf",
+        "Forêt fermée de conifères": "conifer",
+        "Forêt fermée mixte": "mixed",
+        "Verger": "orchard",
+        "Vigne": "orchard",
+    }.items():
+        assert p.tree_kind(_land(WOOD, kind)) == want, kind
+    assert p.tree_kind(_land("formation_vegetale", "Forêt fermée feuillus")) == "broadleaf"
+    assert p.tree_kind(_land("formation_vegetale", "Forêt fermée conifères")) == "conifer"
+    assert p.tree_kind(_land("formation_vegetale", "Forêt fermée mixte")) == "mixed"
+    assert p.tree_kind(_land(CROP, "PPH")) is None
