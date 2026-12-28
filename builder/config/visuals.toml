@@ -6,7 +6,7 @@
 surfaces = ["GD0+", "CATG"]
 # fork extension: codes of road paint, drawn with the road where [textured] gives them no lining of their own
 # (ACRMapGenerator's painted lines; a lining, e.g. ground_look_RoadLine, always wins over the road)
-paint_codes = ["RoadLine"]
+paint_codes = ["RoadLine", "GravelCutHard", "GravelCutFine"]
 
 [markers]
 spacing_m = 15          # edge posts along both gate edges

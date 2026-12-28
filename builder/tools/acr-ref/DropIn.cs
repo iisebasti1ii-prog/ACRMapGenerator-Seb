@@ -253,6 +253,14 @@ internal sealed partial class Dr2Materials   // fork extension: partial (DropIn.
         Set("BaseTiling", (float)(world / first.TileM));
         Set("Base_Tint_Exterior", gain, gain, gain);
         Set("TrimExtTiling", (float)(world / second.TileM));
+        // fork extension: verge strip (road:verge_*) blends into grass/terrain, not wet asphalt — disable road
+        // puddles & heavy asphalt wet-porosity darkening inherited from MI_SaverneAsphalt2 so wet weather stays seamless
+        Set("TrimPuddleMaskContribution", 0f);
+        Set("TrimPuddleMaskMax", 0f);
+        Rename("Material6RoughMin", "Wet_Max");
+        Rename("Material6RoughMax", "Wet_Porosity");
+        Set("Wet_Max", 0f);
+        Set("Wet_Porosity", 0f);
         Rename(pkg.ExportName(0), Obj(path));
         Rename(pkg.PackageName, path);
         pkg.SetPackageName(path);

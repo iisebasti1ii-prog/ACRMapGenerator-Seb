@@ -17,7 +17,7 @@ internal static partial class Visuals
     static (Dictionary<string, ProcMesh.Section> secs, JsonObject rep, Dictionary<string, string> acrMatClass, bool gameGates) BuildObjects(
         LegacyPackage cell, int e, StageBuild.Ir ir, StageBuild.Placement pl, Toml cfg, Options opt, ObjectColliders.Result objects,
         Func<Splines.V3, bool> inPhysicsBounds, Func<string, bool>? dr2Materials, Func<CUE4Parse.FileProvider.DefaultFileProvider>? openGame,
-        List<ProcMesh.Section> sections, ProcMesh.Section? vista)
+        List<ProcMesh.Section> sections, ProcMesh.Section? vista, Func<string, bool>? customMaterials = null)
     {
         long room = ExportRoom(cell, e);
         CUE4Parse.FileProvider.DefaultFileProvider? provider = null;
@@ -40,7 +40,7 @@ internal static partial class Visuals
             VisualObjects.RoadRefusal? road = null;   // fork extension: Visuals.DriveObjects.cs
             long before = sections.Sum(ProcMesh.SectionBytes) + (vista is not null ? ProcMesh.SectionBytes(vista) : 0);
             var (objSecs, objRep) = VisualObjects.Build(ir, pl, cfg, objects, inPhysicsBounds, opt.Vegetation, opt.Canopies,
-                                                        dr2Materials, gameMesh, byRef, decorRoom: room - before, roadRefusal: r => road = r);
+                                                        dr2Materials, gameMesh, byRef, decorRoom: room - before, roadRefusal: r => road = r, customMaterials: customMaterials);
             // the ground under the gantries' legs: the sections so far but the dummy, posts and gates (Visuals.Build:
             // dummy, terrain, road, posts, gates, then the ground tiles and road looks)
             bool gameGates = byRef is not null && GameGatesOn(cfg) &&

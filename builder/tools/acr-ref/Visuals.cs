@@ -393,9 +393,11 @@ internal static partial class Visuals   // fork extension: partial (Visuals.IrOb
                 if (d is null) noTex[mat] = w!;
                 return objDiffuse[mat] = d;
             }
-            // fork extension: with the game meshes (acr_render), by reference and the decor's room (Visuals.IrObjects.cs)
+            // fork extension: with the game meshes (acr_render), by reference, custom PBR materials and the decor's room
+            var customMats = LoadCustomMaterials(ir, opt);
             var (objSecs, objRep, acrMatClass, gameGates) = BuildObjects(cell, e, ir, pl, cfg, opt, objects, inPhysicsBounds,
-                                                              objJson is null ? null : m => Diffuse(m) is not null, openGame, sections, vistaBuilt?.Item1);
+                                                              objJson is null ? null : m => Diffuse(m) is not null, openGame, sections, vistaBuilt?.Item1,
+                                                              customMaterials: customMats is null ? null : customMats.ContainsKey);
             if (gameGates) { HideGates(gates, d0 + new Vector3(0, 0, 100)); gatesBy = "the game's gantry by reference (objects.by_reference.gates)"; }   // fork extension
             foreach (var cls in VisualObjects.Classes.Where(c => objSecs[c].Idx.Count > 0))
             {
@@ -404,6 +406,7 @@ internal static partial class Visuals   // fork extension: partial (Visuals.IrOb
             AddGameMeshSections(objSecs, acrMatClass, sections, mats, sectionNames, MatPath);   // fork extension
             AddFacadeSections(ir, objSecs, sections, mats, sectionNames, dr2, MatPath, Mat("object_materials", "concrete"), objRep);   // fork extension: façades (Visuals.Facades.cs)
             AddStripSections(ir, objSecs, sections, mats, sectionNames, dr2, MatPath, Mat("object_materials", "concrete"), objRep);   // fork extension: tape (Visuals.Strips.cs)
+            AddCustomMaterialSections(ir, customMats, objSecs, sections, mats, sectionNames, dr2, MatPath, Mat("object_materials", "concrete"), objRep);   // fork extension: custom PBR materials (Visuals.CustomMaterials.cs)
             var drawn = new HashSet<string>();
             foreach (var (key, s) in objSecs.Where(kv => kv.Key.StartsWith(VisualObjects.Dr2Prefix) && kv.Value.Idx.Count > 0).OrderBy(kv => kv.Key))
             {
@@ -681,7 +684,7 @@ internal static partial class Visuals   // fork extension: partial (Visuals.IrOb
             for (int i = 0; i < n; i++)
             {
                 var name = names[i]!.GetValue<string>();
-                if (name is "dummy" or "terrain" or "road" or "gates" || name.StartsWith("terrain:") || name.StartsWith("road:") || name.StartsWith(StripSection)) continue;   // fork extension: road:<style>, tape
+                if (name is "dummy" or "terrain" or "road" or "gates" || name.StartsWith("terrain:") || name.StartsWith("road:") || name.StartsWith(StripSection) || name == "objects:custom:road_marking_paint") continue;   // fork extension: road:<style>, tape, road markings
                 bool soft = name == "objects:soft", isPosts = name == "posts";
                 double limit = isPosts ? cfg.Num("markers", "post_width_m") * 75 : soft ? 0 : probe.MaxPen + tol;
                 var s = secs[i];

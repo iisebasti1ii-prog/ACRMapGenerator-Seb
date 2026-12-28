@@ -173,6 +173,25 @@ internal static class ServicePark
         var g0 = Ue(ir.Gates[0].crossing);
         double need = BlendM + ClearanceM;
         (double yaw, double tx, double ty, double r)? best = null;
+        bool manual = false;
+        if (ir.Json["service_park"] is JsonObject sp && sp["at"] is JsonArray spAt && spAt.Count >= 2)
+        {
+            double irX = spAt[0]!.GetValue<double>(), irZ = spAt[1]!.GetValue<double>();
+            double headingDeg = sp["heading_deg"]?.GetValue<double>() ?? 0.0;
+            var pc = Ue([irX, 0.0, irZ]);
+            double yaw = headingDeg - 90.0 - pl.YawOffsetDeg;
+            double cx = (bx0 + bx1) / 2.0, cy = (by0 + by1) / 2.0;
+            var (ox, oy) = Rot(cx, cy, yaw);
+            double tx = pc.X - ox, ty = pc.Y - oy;
+            var (tpx0, tpy0) = Rot(tp.X, tp.Y, yaw);
+            double distG0 = Math.Round(Math.Sqrt(Math.Pow(tx + tpx0 - g0.X, 2) + Math.Pow(ty + tpy0 - g0.Y, 2)), 1);
+            var probe = new Pad(yaw, tx, ty, 0, bx0, bx1, by0, by1);
+            double minRoad = pts.Min(q => probe.Dist(q.X, q.Y));
+            if (minRoad < need)
+                Console.WriteLine($"  WARNING: manual service park pad is {minRoad:0.#} m from the road (recommended >= {need:0} m)");
+            best = (yaw, tx, ty, distG0);
+            manual = true;
+        }
         for (double r = 25; r <= 1000 && best is null; r += 5)
             for (int fi = 0; fi < 24 && best is null; fi++)
             {
@@ -186,6 +205,7 @@ internal static class ServicePark
                 }
             }
         if (best is not { } b) throw new InvalidOperationException($"service park: no place within 1 km of the first gate keeps the pad {need} m from the road");
+        if (manual) report["manual"] = true;
 
         // ---- height: median ground over the box (10 m grid)
         var ground = new GroundSampler(ir, pl);
