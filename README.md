@@ -1,5 +1,31 @@
 <img src="assets/icon/acrmg.svg" alt="" width="96" align="right">
 
+# ACR Map Generator — Fork Normandie / Bocage
+
+> [!WARNING]
+> **Version adaptée en cours de développement actif** — Ce dépôt est une adaptation (fork) du projet original [**ACRMapGenerator** d’icq4ever](https://github.com/icq4ever/ACRMapGenerator), orientée vers les **spéciales rurales françaises / bocage normand** (100 % sans Unreal Editor).  
+> Les fonctionnalités, les réglages et la bibliothèque de modèles 3D évoluent encore régulièrement : certains éléments restent expérimentaux et continuent d’être affinés au fil des tests en jeu.
+
+### Ce que ce fork apporte en plus de la version de base
+
+- **Mode bocage normand & végétation des champs** : essences guidées par **IGN BD TOPO** (feuillus/conifères/haies organiques sans résineux parasites), et **végétation verticale automatique dans les champs** (`4 m` à `60 m` du bord de route) par type de parcelle **IGN RPG** (prairies + fleurs sauvages, cultures vertes, céréales dorées/chaumes, friches) en HISM natif léger (compatible spéciales 15–20 km).
+- **Bâtiments réalistes (IGN BD TOPO + LiDAR HD + bibliothèque `.glb`/`.dds`)** : détection automatique des empreintes et étages (`RDC`, `RDC+1`, `RDC+2+`), modèles 3D Blender `.glb` cuits automatiquement en textures PBR `.dds` BC1/BC5 sans Unreal Editor (premières maisons HD normandes intégrées + mode proche détaillé / loin simplifié + soubassements anti-pente), et placement libre de bâtiments remarquables.
+- **Sculpture terrain 3D intégrée + aller-retour Blender** : retouche temps réel du maillage directement dans la vue 3D de l’application (Relever, Creuser, Lisser, Aplanir, **Niveau route**, protection de la chaussée) + export/import `.glb` Blender pour corriger les artefacts LiDAR.
+- **Marquages routiers français éditables** : édition et découpe manuelle des lignes blanches (`continue`, `T1`, `T2`, `T3`) + placement libre de **STOP**, **Cédez-le-passage** (avec ligne de retour perpendiculaire réglable et inversable) et **Passages piétons**, y compris sur les routes secondaires.
+- **Trottoirs, gravillons de corde physiques & décors ruraux français** :
+  - **Trottoirs** roulables normalisés (**T2** / **A2**, option **caniveau CS2**, bordure béton à joints tous les `1 m` et plateau asphalte).
+  - **Gravillons de corde sale** (`gravel_cut`) avec densité réglable et **impact physique réel** (adhérence, rugosité, FFB).
+  - **Polylignes libres** : haies bocagères (3 styles : denses, cépée taillée, taillis haut) et lignes électriques avec fils suspendus.
+  - **Signalisation & props ruraux français** : balises J1/J4, 13 panneaux routiers, abribus, calvaire, portails de champs, stères de bois, tas de paille, remorques agricoles.
+- **Parc d’assistance & surfaces manuels** : choix de l’emplacement/orientation du parc d’assistance sur la carte et retouche manuelle des zones de surface annexes (herbe, asphalte, gravier, terre).
+- **Interface traduite en français** (sélectionnable dans **Paramètres**) + correctifs `acr-ref` (dont transition accotement propre en conditions piste mouillée).
+
+Détail des versions du fork dans [CHANGELOG.md](CHANGELOG.md) et feuille de route dans [PLAN_NORMANDIE.md](PLAN_NORMANDIE.md).
+
+---
+
+*Documentation du projet original [icq4ever/ACRMapGenerator](https://github.com/icq4ever/ACRMapGenerator) ci-dessous :*
+
 # ACR Map Generator
 
 **English** | [한국어](README.ko.md)

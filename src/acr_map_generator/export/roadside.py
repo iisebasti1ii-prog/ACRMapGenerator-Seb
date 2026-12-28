@@ -47,15 +47,23 @@ from scipy.ndimage import distance_transform_edt, maximum_filter1d, median_filte
 from scipy.spatial import cKDTree
 
 from ..core.curve import arc_length, left_normals, resample
+from .building_library import CustomMaterialBank, sidewalk_materials
 from .game_assets import GameMesh
+from .gltf import TexturedMesh
 from .ir_objects import box, collider, game_mesh, quads, quat, template, unique_ids, yaw_quat
 from .terrain_mesh import (
+    CS2_DROP,
+    CS2_WIDTH,
+    CURB_BEVEL,
+    CURB_BEVEL_A2,
     CURB_WIDTH,
     DITCH_RISE,
     GRADE_REACH,
     GRADE_SLOPE,
     LIP_FULL,
     LIP_NONE,
+    SIDEWALK_OUT,
+    SIDEWALK_OUT_CS2,
     VERGE,
     VERGE_MID,
     VergeProfile,
@@ -229,8 +237,10 @@ LINE_PROPS = {
 }  # fmt: skip
 # Organic bocage hedgerow ([roadside] hedge): overlapping native bushes instead of trimmed SM_Hedge boxes
 SIDEWALK_KIND = "sidewalk"
-SIDEWALK_HEIGHT = 0.14  # m above road edge: raised concrete-curb + asphalt sidewalk
-SIDEWALK_CURB_W = CURB_WIDTH  # m beyond road edge: outer edge of the concrete curb stone
+SIDEWALK_TEMPLATE = "acrmg_sidewalk_"
+SIDEWALK_HEIGHT = 0.14  # m above road edge / gutter fil d'eau: T2 curb vue (14 cm)
+SIDEWALK_HEIGHT_A2 = 0.06  # m above road edge / gutter fil d'eau: A2 mountable curb chamfer (6 cm)
+SIDEWALK_CURB_W = CURB_WIDTH  # m: 15 cm NF P 98-302 T2/A2 curb width
 SIDEWALK_TAPER = 2.0  # m: short drop-curb ramp ("bateau") at both ends of a sidewalk run
 HEDGE_KIND = "hedge"
 HEDGE_TEMPLATE = "acrmg_hedge_"
@@ -296,6 +306,21 @@ class Plan:
     lip_need: dict[str, np.ndarray] = field(default_factory=dict)
     level: dict[str, np.ndarray] = field(default_factory=dict)  # bool: level ground for the start's marshals
     sidewalk: dict[str, np.ndarray] = field(default_factory=dict)  # bool: raised concrete-curb + asphalt sidewalk
+    sidewalk_profile: dict[str, np.ndarray] = field(default_factory=dict)  # "t2" / "a2" per sample
+    sidewalk_gutter: dict[str, np.ndarray] = field(default_factory=dict)  # bool: optional CS2 concrete gutter
+
+    def sidewalk_spec(self) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]] | None:
+        """((left_profile, left_gutter), (right_profile, right_gutter)) for terrain_mesh.build_tiles, or None."""
+        if not any(v.any() for v in self.sidewalk.values()):
+            return None
+        n = len(self.s)
+        return tuple(
+            (
+                self.sidewalk_profile.get(side, np.full(n, "t2", dtype=object)),
+                self.sidewalk_gutter.get(side, np.zeros(n, dtype=bool)),
+            )
+            for side in ("left", "right")
+        )
 
     def lip_hold(self) -> tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]]:
         """((left, right) hold, (left, right) grade) per sample for terrain_mesh.HeldGround: along a ditch, how much of
@@ -365,7 +390,6 @@ class Plan:
         (concrete curb + asphalt deck, with a short drop-curb ramp at the ends), nothing elsewhere."""
         out = []
         n_fade = int(round(SHOULDER_TAPER / STEP))
-        n_sw = max(1, int(round(SIDEWALK_TAPER / STEP)))
         for side in ("left", "right"):
             dz, om, w = np.full(len(self.s), np.nan), np.full(len(self.s), VERGE_MID), np.zeros(len(self.s))
             d = self.ditch_depth[side] > 0
@@ -383,13 +407,16 @@ class Plan:
                         if 0 <= i < len(g) and free[i] and 1 - k / (n_fade + 1) > w[i]:
                             mid = START_OM if lev[a if i < a else b] else VERGE_MID
                             dz[i], om[i], w[i] = SHOULDER_DZ, mid, 1 - k / (n_fade + 1)
-            for a, b in _runs(sw):
-                for k in range(1, n_sw + 1):
-                    for i in (a - k, b + k):
-                        if 0 <= i < len(sw) and free[i] and 1 - k / (n_sw + 1) > w[i]:
-                            dz[i], om[i], w[i] = SIDEWALK_HEIGHT, SIDEWALK_CURB_W, 1 - k / (n_sw + 1)
+            sw_prof = self.sidewalk_profile.get(side, np.full(len(self.s), "t2", dtype=object))
+            sw_gut = self.sidewalk_gutter.get(side, np.zeros(len(self.s), dtype=bool))
+            sw_h = np.where(sw_prof == "a2", SIDEWALK_HEIGHT_A2, SIDEWALK_HEIGHT)
+            sw_om = np.where(sw_gut, CS2_WIDTH + SIDEWALK_CURB_W, SIDEWALK_CURB_W)
             dz[g], om[g], w[g] = SHOULDER_DZ, VERGE_MID, 1.0
-            dz[sw], om[sw], w[sw] = SIDEWALK_HEIGHT, SIDEWALK_CURB_W, 1.0
+            dz[sw], om[sw] = sw_h[sw], sw_om[sw]
+            for a, b in _runs(sw):
+                for i in range(a, b + 1):
+                    d_end = min(self.s[i] - self.s[a], self.s[b] - self.s[i])
+                    w[i] = float(np.clip(d_end / max(SIDEWALK_TAPER, 0.5), 0.0, 1.0))
             out.append(VergeProfile(dz, om, w))
         return out[0], out[1]
 
@@ -626,7 +653,7 @@ def plan_roadside(
     min_slope = np.tan(np.radians(cfg.wall_min_slope_deg))
     rock_slope = np.tan(np.radians(cfg.rockface_min_slope_deg))
     ditch, ditch_om, ditch_w, ditch_fin, guard, wall, excluded = {}, {}, {}, {}, {}, {}, {}
-    parapet, rockface, sidewalk, lip_rise, lip_far, lip_need = {}, {}, {}, {}, {}, {}
+    parapet, rockface, sidewalk, sidewalk_profile, sidewalk_gutter, lip_rise, lip_far, lip_need = {}, {}, {}, {}, {}, {}, {}, {}
     tree = on_tarmac = None
     if tarmac is not None and np.any(tarmac):  # faded in and out where the surface changes, as a ditch at its ends
         win_t = int(round(DITCH_TAPER / STEP)) | 1
@@ -707,11 +734,22 @@ def plan_roadside(
             om = np.where(k, np.clip(reach, *DITCH_OM_RANGE), VERGE_MID)
             dw = _taper(k, int(round(DITCH_TAPER / STEP)))
             fin = np.where(k, np.where(fin == None, cfg.ditch_finish, fin), None)  # noqa: E711 (object array)
-        sw = (given(SIDEWALK_KIND, side) & ~stop) if placed(SIDEWALK_KIND) else np.zeros(n, dtype=bool)
+        if placed(SIDEWALK_KIND):
+            sw, sw_p_raw = given(SIDEWALK_KIND, side, "profile")
+            _, sw_g_raw = given(SIDEWALK_KIND, side, "gutter")
+            sw &= ~stop
+            sw_p = np.array(["a2" if x == "a2" else "t2" for x in sw_p_raw], dtype=object)
+            sw_g = np.array([bool(x) for x in sw_g_raw], dtype=bool)
+        else:
+            sw = np.zeros(n, dtype=bool)
+            sw_p = np.full(n, "t2", dtype=object)
+            sw_g = np.zeros(n, dtype=bool)
         if sw.any():
             d = np.where(sw, 0.0, d)
             fin = np.where(sw, None, fin)
         sidewalk[side] = sw
+        sidewalk_profile[side] = sw_p
+        sidewalk_gutter[side] = sw_g
         ditch[side], ditch_om[side], ditch_w[side], ditch_fin[side] = d, om, dw, fin
         if tree is not None:
             # along the ditches and the 3 samples past their ends that lip_slope and HeldGround even out over
@@ -764,6 +802,8 @@ def plan_roadside(
         lip_far=lip_far, tarmac=on_tarmac, lip_need=lip_need,
         level={side: area & ~mouths[side] for side in SIDES},
         sidewalk=sidewalk,
+        sidewalk_profile=sidewalk_profile,
+        sidewalk_gutter=sidewalk_gutter,
     )  # fmt: skip
     for side in SIDES:
         for kind, mask in (
@@ -778,6 +818,9 @@ def plan_roadside(
                 r = {"kind": kind, "side": side, "from_m": float(s[a]), "to_m": float(s[b])}
                 if kind == "ditch":
                     r["finish"] = ditch_fin[side][a]
+                elif kind == SIDEWALK_KIND:
+                    r["profile"] = str(sidewalk_profile[side][a] or "t2")
+                    r["gutter"] = bool(sidewalk_gutter[side][a])
                 plan.runs.append(r)
     for r in runs or ():  # lines of the game's pieces: as placed (no rule places them)
         if r["kind"] in LINE_KINDS:
@@ -1125,6 +1168,138 @@ def _boulders(a: float, b: float, rng, height) -> list[tuple[float, str, float, 
     return out
 
 
+def _sidewalk_profile_pts(profile: str, gutter: bool) -> list[tuple[float, float, str]]:
+    """Cross-section points `(offset_m, dz_m, mat_tag)` for NF P 98-302 T2/A2 curb + optional CS2 gutter + asphalt deck.
+    Each segment `(j -> j+1)` uses the `mat_tag` of point `j`.
+    """
+    is_a2 = profile == "a2"
+    curb_h = SIDEWALK_HEIGHT_A2 if is_a2 else SIDEWALK_HEIGHT
+    bevel = CURB_BEVEL_A2 if is_a2 else CURB_BEVEL
+    pts: list[tuple[float, float, str]] = []
+    if gutter:
+        # CS2 concrete gutter: 250 mm wide, 15x15 mm road-side bevel, sloping -25 mm (135 -> 110 mm) toward curb
+        g_w, g_dz = CS2_WIDTH, CS2_DROP
+        deck_out = SIDEWALK_OUT_CS2
+        pts.append((0.00, -0.025, "sidewalk_curb_1m"))  # road-side buried skirt
+        pts.append((0.015, 0.00, "sidewalk_curb_1m"))   # CS2 road-side 15 mm bevel top
+        pts.append((g_w, g_dz, "sidewalk_curb_1m"))     # CS2 fil d'eau at foot of curb
+    else:
+        g_w, g_dz = 0.0, 0.0
+        deck_out = SIDEWALK_OUT
+        pts.append((0.00, -0.03, "sidewalk_curb_1m"))   # road-side buried skirt
+        pts.append((0.00, 0.00, "sidewalk_curb_1m"))    # road edge contact
+    if is_a2:
+        # A2: 8 cm x 6 cm mountable chamfer, then 7 cm flat top
+        pts.append((g_w + bevel, g_dz + curb_h, "sidewalk_curb_1m"))
+        pts.append((g_w + CURB_WIDTH, g_dz + curb_h, "sidewalk_asphalt"))
+    else:
+        # T2: 3 cm batter up to 14 cm vue with subtle 1.5 cm top arris chamfer, then 12 cm flat top
+        pts.append((g_w + bevel * 0.80, g_dz + curb_h - 0.015, "sidewalk_curb_1m"))
+        pts.append((g_w + bevel + 0.012, g_dz + curb_h, "sidewalk_curb_1m"))
+        pts.append((g_w + CURB_WIDTH, g_dz + curb_h, "sidewalk_asphalt"))
+    # Clean uniform fine-asphalt sidewalk plateau + outer buried skirt into grass verge
+    pts.append((deck_out, g_dz + curb_h, "sidewalk_asphalt"))
+    pts.append((deck_out + 0.02, g_dz + curb_h - 0.18, "sidewalk_asphalt"))
+    return pts
+
+
+def _build_sidewalk_mesh(
+    t: np.ndarray,
+    point_fn,
+    sg: float,
+    ox: float,
+    oy: float,
+    profile: str,
+    gutter: bool,
+    a: float,
+    b: float,
+    edge_z_fn=None,
+) -> tuple[TexturedMesh, list[float]]:
+    """Extruded 3D visual sidewalk mesh (IR local coords around start point) with exact 1.00 m curb/CS2 joints."""
+    sec = _sidewalk_profile_pts(profile, gutter)
+    lift = 0.004  # m proud of collision surface (4 mm: avoids Z-fighting in UE without wheels/spectators sinking)
+    # Compute smooth end-ramp factor ("bateau") over SIDEWALK_TAPER at ends
+    taper = np.minimum(np.minimum(t - a, b - t) / max(SIDEWALK_TAPER, 0.5), 1.0)
+    taper = np.clip(taper, 0.0, 1.0)
+    # Sample world positions for every cross-section ring along t, anchored to exact built collision edge height
+    en0, z0, away0 = point_fn(t, sg, 0.0)
+    if edge_z_fn is not None:
+        z0 = edge_z_fn(en0, z0)
+    origin_ir = np.array([float(en0[0, 0] - ox), float(z0[0]), float(oy - en0[0, 1])], dtype=np.float64)
+    # Cumulative arc-length along the curb face for exact 1.00 m repeat
+    step_d = np.hypot(np.diff(en0[:, 0]), np.diff(en0[:, 1]))
+    s_cum = np.concatenate([[0.0], np.cumsum(step_d)])
+    # Cumulative cross-section v distance per segment
+    v_cum = [0.0]
+    for j in range(len(sec) - 1):
+        v_cum.append(v_cum[-1] + float(np.hypot(sec[j + 1][0] - sec[j][0], sec[j + 1][1] - sec[j][1])))
+
+    rings = []  # (n_t, n_sec, 3) in IR local space
+    for off_m, dz_m, _ in sec:
+        en = en0 + away0 * off_m
+        zz = z0 + dz_m * taper + lift
+        p_ir = np.column_stack([en[:, 0] - ox, zz, oy - en[:, 1]]) - origin_ir
+        rings.append(p_ir)
+    rings = np.stack(rings, axis=1)  # (n_t, n_sec, 3)
+
+    pos_l: list[list[float]] = []
+    nrm_l: list[list[float]] = []
+    uv_l: list[list[float]] = []
+    prims: dict[str, list[list[int]]] = {}
+
+    for j in range(len(sec) - 1):
+        mat = sec[j][2]
+        # Expected outward normal direction in cross-section: upward (+Y) and slightly toward road (-away)
+        do = sec[j + 1][0] - sec[j][0]
+        dz = sec[j + 1][1] - sec[j][1]
+        # 2D perpendicular pointing up (+dz->-o, +do->+z): (-dz, +do) in (outward, up)
+        n_out_o, n_out_z = -dz, do
+        for k in range(len(t) - 1):
+            p00 = rings[k, j]
+            p10 = rings[k + 1, j]
+            p11 = rings[k + 1, j + 1]
+            p01 = rings[k, j + 1]
+            # Reference outward vector in IR space (x east, y up, z south)
+            aw = 0.5 * (away0[k] + away0[k + 1])
+            ref = np.array([aw[0] * n_out_o, n_out_z, -aw[1] * n_out_o], dtype=np.float64)
+            cr = np.cross(p10 - p00, p11 - p00)
+            if float(np.dot(cr, ref)) < 0.0:
+                q = (p00, p01, p11, p10)
+                u0, u1 = (s_cum[k], s_cum[k + 1])
+                v0, v1 = (v_cum[j], v_cum[j + 1])
+                if mat == "sidewalk_asphalt":
+                    uvs = [[u0 * 0.5, v0 * 0.5], [u0 * 0.5, v1 * 0.5], [u1 * 0.5, v1 * 0.5], [u1 * 0.5, v0 * 0.5]]
+                else:
+                    uvs = [[u0, v0 * 2.0], [u0, v1 * 2.0], [u1, v1 * 2.0], [u1, v0 * 2.0]]
+                n = np.cross(q[1] - q[0], q[2] - q[0])
+            else:
+                q = (p00, p10, p11, p01)
+                u0, u1 = (s_cum[k], s_cum[k + 1])
+                v0, v1 = (v_cum[j], v_cum[j + 1])
+                if mat == "sidewalk_asphalt":
+                    uvs = [[u0 * 0.5, v0 * 0.5], [u1 * 0.5, v0 * 0.5], [u1 * 0.5, v1 * 0.5], [u0 * 0.5, v1 * 0.5]]
+                else:
+                    uvs = [[u0, v0 * 2.0], [u1, v0 * 2.0], [u1, v1 * 2.0], [u0, v1 * 2.0]]
+                n = cr
+            ln = float(np.linalg.norm(n)) or 1.0
+            nv = (n / ln).astype(np.float32).tolist()
+            i0 = len(pos_l)
+            pos_l.extend([v.astype(np.float32).tolist() for v in q])
+            nrm_l.extend([nv, nv, nv, nv])
+            uv_l.extend(uvs)
+            tri_list = prims.setdefault(mat, [])
+            tri_list.append([i0, i0 + 1, i0 + 2])
+            tri_list.append([i0, i0 + 2, i0 + 3])
+
+    mesh = TexturedMesh(
+        positions=np.asarray(pos_l, dtype=np.float32),
+        normals=np.asarray(nrm_l, dtype=np.float32),
+        uvs=np.asarray(uv_l, dtype=np.float32),
+        primitives={k: np.asarray(v, dtype=np.uint32) for k, v in prims.items()},
+    )
+    return mesh, [round(float(origin_ir[0]), 3), round(float(origin_ir[1]), 3), round(float(origin_ir[2]), 3)]
+
+
 def build_objects(
     plan: Plan,
     dtm,
@@ -1136,6 +1311,7 @@ def build_objects(
     s1: float,
     ground=None,  # the ground as the terrain mesh has it (terrain_mesh.HeldGround), or None: dtm
     built=None,  # the collision mesh (mesh_ground.MeshGround), which the LINE_PROPS stand on, or None: ground
+    mat_bank: CustomMaterialBank | None = None,
 ) -> tuple[dict | None, dict, list[dict]]:
     """The IR `objects` block for the exported part s0..s1 (None when nothing is placed there): guardrails, walls and
     parapets in pieces, rockfaces as boulders. The render prototypes
@@ -1149,6 +1325,8 @@ def build_objects(
     ox, oy = origin
     instances, lines = [], []
     used: set[str] = set()
+    extra_tpls: dict[str, dict] = {}
+    extra_meshes: dict[str, TexturedMesh] = {}
 
     def at(t, arr):
         return np.interp(t, s, arr)
@@ -1183,8 +1361,37 @@ def build_objects(
     def ir(en: np.ndarray, z: np.ndarray) -> np.ndarray:
         return np.column_stack([en[:, 0] - ox, z, oy - en[:, 1]])
 
-    for r in plan.runs:
-        if r["kind"] in ("ditch", SIDEWALK_KIND):
+    for sw_idx, r in enumerate(plan.runs):
+        if r["kind"] == "ditch":
+            continue
+        if r["kind"] == SIDEWALK_KIND:
+            a, b = max(r["from_m"], s0), min(r["to_m"], s1)
+            if b - a < 1.0:
+                continue
+            sg = SIDES[r["side"]]
+            t_sw = np.linspace(a, b, max(3, int(np.ceil((b - a) / FINE)) + 1))
+            sw_mesh, sw_orig = _build_sidewalk_mesh(
+                t_sw, point, sg, ox, oy, r.get("profile") or "t2", bool(r.get("gutter")), a, b, edge_z_fn=on_built
+            )
+            tpl = f"{SIDEWALK_TEMPLATE}{sw_idx}"
+            extra_tpls[tpl] = {"on_road": True, **template(tpl, "acr-map-generator sidewalk", [], None, decor=True)}
+            extra_meshes[tpl] = sw_mesh
+            if mat_bank is not None:
+                mat_bank.register_many(sidewalk_materials())
+            instances.append(
+                {
+                    "id": f"sidewalk_{r['side']}_{int(a)}_{sw_idx}",
+                    "template": tpl,
+                    "kind": "basic",
+                    "tag": None,
+                    "transform": {
+                        "position": sw_orig,
+                        "rotation": [0.0, 0.0, 0.0, 1.0],
+                        "scale": [1.0, 1.0, 1.0],
+                        "matrix": None,
+                    },
+                }
+            )
             continue
         a, b = max(r["from_m"], s0), min(r["to_m"], s1)
         if b - a < 1.0:
@@ -1376,10 +1583,17 @@ def build_objects(
     for n in ROCKS:
         if ROCK_TEMPLATE + n in used:  # previews only: the builder draws the game's
             meshes[ROCK_TEMPLATE + n] = (*rock_mesh(n), "rockface_rock")
+    meshes.update(extra_meshes)
     if not instances:
         return None, {}, lines
     unique_ids(instances)  # two runs of a kind on a side starting in the same metre name their pieces alike
-    tpls = {k: v for k, v in templates().items() if k in used}
+    tpls = {**{k: v for k, v in templates().items() if k in used}, **extra_tpls}
+    tri_count = int(
+        sum(
+            sum(len(t) for t in m.primitives.values()) if isinstance(m, TexturedMesh) else len(m[2])
+            for m in meshes.values()
+        )
+    )
     obj = {
         "sources": {"producer": "acr-map-generator roadside (procedural: rules on the terrain model, not surveyed)"},
         "corridor_m": None,
@@ -1389,7 +1603,7 @@ def build_objects(
             "file": "render/objects.glb",
             "materials": None,
             "prototypes": len(meshes),
-            "triangles": int(sum(len(m[2]) for m in meshes.values())),
+            "triangles": tri_count,
         },
         "templates": tpls,
         "instances": instances,
@@ -1473,9 +1687,11 @@ def runs_in_metres(stage, cl: np.ndarray, s: np.ndarray) -> tuple[list[dict], li
             skipped.append(f"{r.kind} on the {r.side} ({far:.0f} m from the road)")
         else:
             out.append(
-                {"kind": r.kind, "side": r.side, "from_m": a, "to_m": b, "depth_m": r.depth_m, "finish": r.finish,
-                 "offset_m": r.offset_m, "color": r.color, "poles": r.poles}
-            )  # fmt: skip
+                {
+                    "kind": r.kind, "side": r.side, "from_m": a, "to_m": b, "depth_m": r.depth_m, "finish": r.finish,
+                    "offset_m": r.offset_m, "color": r.color, "poles": r.poles, "profile": r.profile, "gutter": r.gutter,
+                }
+            )
     return out, skipped
 
 

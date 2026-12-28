@@ -729,6 +729,21 @@ class Api:
         return self._session.set_roadside_runs(key, runs)
 
     @_safe
+    def road_lines_view(self, key: str) -> dict:
+        """The stage's painted road lines (auto preview or editable [road_lines].runs) for 2 · Terrain."""
+        return self._session.road_lines_view(key)
+
+    @_safe
+    def road_lines_generate(self, key: str) -> dict:
+        """Generate editable [road_lines].runs from the automatic rules into the Terrain draft."""
+        return self._session.road_lines_generate(key)
+
+    @_safe
+    def set_road_line_runs(self, key: str, runs: list | None) -> dict:
+        """Save edited [road_lines].runs into the Terrain draft (None resets to auto)."""
+        return self._session.set_road_line_runs(key, runs)
+
+    @_safe
     def rally_view(self, key: str, drive: str | None = None) -> dict:
         """The Props step's rally day: the stage's signs, tape, vehicles, chicanes and spectators (Session.rally_view);
         drive: a variant's own, with what every drive shares."""
@@ -791,6 +806,77 @@ class Api:
         """Set some of the stage's [scenery] choices: into its Terrain draft (the stage file on Save), or with
         the file when the stage has none yet."""
         return self._session.set_scenery(key, change)
+
+    @_safe
+    def service_park(self, key: str) -> dict:
+        """The Terrain step's Service park config and measured footprints."""
+        return self._session.service_park(key)
+
+    @_safe
+    def set_service_park(self, key: str, change: dict) -> dict:
+        """Update [service_park] keys in the stage's Terrain draft."""
+        return self._session.set_service_park(key, change)
+
+    @_safe
+    def terrain_edits(self, key: str) -> dict:
+        """The Terrain step's manual surface_patches and terrain_patches."""
+        return self._session.terrain_edits(key)
+
+    @_safe
+    def set_terrain_edits(self, key: str, change: dict) -> dict:
+        """Update [terrain_edits] (surface_patches / terrain_patches) in the stage's Terrain draft."""
+        return self._session.set_terrain_edits(key, change)
+
+    @_safe
+    def sculpt_info(self, key: str) -> dict:
+        """Summary of the stage's 3D terrain sculpt map (<stage>.sculpt.npz)."""
+        return self._session.sculpt_info(key)
+
+    @_safe
+    def apply_sculpt_3d(self, key: str, tris_ir: list) -> dict:
+        """Save 3D brush sculpt deltas from viewer3d into <stage>.sculpt.npz."""
+        return self._session.apply_sculpt_3d(key, tris_ir)
+
+    @_safe
+    def clear_sculpt(self, key: str) -> dict:
+        """Reset all 3D terrain sculpting for the stage."""
+        return self._session.clear_sculpt(key)
+
+    @_safe
+    def export_blender_sculpt(self, key: str) -> dict:
+        """Export the stage's terrain mesh (.glb with orthophoto & road guide) for Blender Sculpt Mode."""
+        return self._session.export_blender_sculpt(key)
+
+    @_safe
+    def import_blender_sculpt(self, key: str) -> dict:
+        """Open a file picker for a Blender-exported .glb and merge its Δz into <stage>.sculpt.npz."""
+        import webview
+
+        from ..export.sculpt import blender_glb_path
+
+        st = self._session.stage(key)
+        start = blender_glb_path(st.stage_id).parent
+        paths = self._window.create_file_dialog(
+            webview.FileDialog.OPEN,
+            directory=str(start) if start.is_dir() else str(Path.home()),
+            file_types=("glTF binary (*.glb)",),
+        )
+        if not paths:
+            return {"cancelled": True}
+        return self._session.import_blender_sculpt(key, paths[0])
+
+    @_safe
+    def open_sculpt_folder(self, key: str) -> dict:
+        """Open the stage folder containing the Blender sculpt .glb in the OS file manager."""
+        import os
+
+        from ..export.sculpt import blender_glb_path
+
+        st = self._session.stage(key)
+        folder = blender_glb_path(st.stage_id).parent
+        if folder.is_dir() and hasattr(os, "startfile"):
+            os.startfile(str(folder))
+        return {"ok": True}
 
     @_safe
     def native_ground(self, key: str) -> dict:

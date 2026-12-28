@@ -158,6 +158,37 @@
         <h4 class="terrain-sub" data-i18n="terrain.markings">Road markings</h4>
         <div id="terrain-paint" class="row tight" data-i18n-title="terrain.paint.title" title="White lines painted on the tarmac (TarmacSmooth) stretches: along both edges, and a centre line where the road is 5 m wide or more, dashed, solid through tight bends ([road_lines] in the stage file for the rest)">
           <label><input type="checkbox" data-kind="road_lines"> <span data-i18n="terrain.paint.lines">Painted lines</span></label>
+          <button id="rl-edit-toggle" data-i18n="terrain.roadLines.edit" data-i18n-title="terrain.roadLines.edit.title" title="Show and edit painted road lines on the map (split, shorten, change style or add)">Edit on map</button>
+        </div>
+        <div id="rl-box" hidden>
+          <div id="rl-info" class="muted small"></div>
+          <div class="row tight">
+            <select id="rl-add-track">
+              <option value="left" data-i18n="terrain.roadLines.track.left">Left edge</option>
+              <option value="centre" data-i18n="terrain.roadLines.track.centre" selected>Centre line</option>
+              <option value="right" data-i18n="terrain.roadLines.track.right">Right edge</option>
+            </select>
+            <select id="rl-add-style">
+              <option value="solid" data-i18n="terrain.roadLines.style.solid">Solid</option>
+              <option value="dashed" data-i18n="terrain.roadLines.style.dashed">Dashed T1</option>
+              <option value="t2" data-i18n="terrain.roadLines.style.t2">Edge T2</option>
+              <option value="t3" data-i18n="terrain.roadLines.style.t3">Dissuasion T3</option>
+            </select>
+            <button id="rl-add" data-i18n="terrain.roadLines.add">Add</button>
+          </div>
+          <div id="rl-sel-row" class="row tight" hidden>
+            <select id="rl-sel-style">
+              <option value="solid" data-i18n="terrain.roadLines.style.solid">Solid</option>
+              <option value="dashed" data-i18n="terrain.roadLines.style.dashed">Dashed T1</option>
+              <option value="t2" data-i18n="terrain.roadLines.style.t2">Edge T2</option>
+              <option value="t3" data-i18n="terrain.roadLines.style.t3">Dissuasion T3</option>
+            </select>
+            <button id="rl-sel-split" data-i18n="terrain.roadLines.split" data-i18n-title="terrain.roadLines.split.title" title="Click on the selected line to cut it into two stretches">Cut</button>
+            <button id="rl-sel-del" data-i18n="terrain.roadLines.del">Delete</button>
+          </div>
+          <div class="row tight">
+            <button id="rl-reset" data-i18n="terrain.roadLines.reset" hidden>Reset to auto</button>
+          </div>
         </div>
         <h4 class="terrain-sub" data-i18n="terrain.ground">Ground look</h4>
         <div id="terrain-ground"></div>
@@ -300,6 +331,41 @@
             <span id="scenery-stats" class="muted small"></span>
           </div>
           <p class="muted small" data-i18n="terrain.scenery.save">Save (Ctrl+S) keeps the changes; Build (7) places them.</p>
+        </div>
+        <h4 class="terrain-sub" data-i18n="terrain.servicePark">Service park</h4>
+        <div id="sp-box">
+          <label class="field" data-i18n-title="terrain.servicePark.park.title" title="Which game service park level to place beside the stage (Auto picks by road look; Alsace suits Normandy)">
+            <span data-i18n="terrain.servicePark.park">Park style</span>
+            <select id="sp-park"></select>
+          </label>
+          <div class="row tight">
+            <button id="sp-place" data-i18n="terrain.servicePark.place">Place on map</button>
+            <button id="sp-reset" data-i18n="terrain.servicePark.reset" hidden>Reset auto</button>
+          </div>
+          <div id="sp-info" class="muted small"></div>
+        </div>
+        <h4 class="terrain-sub" data-i18n="terrain.surfPatch">Annex surface zones</h4>
+        <div id="surf-patch-box">
+          <div class="row tight">
+            <select id="spatch-kind" data-i18n-title="terrain.surfPatch.kind.title" title="Force an off-road annex zone to green grass, forest, crop, yard, tarmac, or gravel"></select>
+            <button id="spatch-draw" data-i18n="terrain.surfPatch.draw">Draw zone</button>
+          </div>
+          <ol id="spatch-list" class="list"></ol>
+        </div>
+        <h4 class="terrain-sub" data-i18n="terrain.sculpt3d">3D terrain sculpting (LiDAR)</h4>
+        <div id="sculpt3d-box">
+          <div id="s3d-info" class="muted small"></div>
+          <div class="row tight">
+            <button id="s3d-open3d" data-i18n="terrain.sculpt3d.open3d" data-i18n-title="terrain.sculpt3d.open3d.title" title="Switch to the 3D view and activate the live 3D terrain brush">Open 3D brush</button>
+            <button id="s3d-clear" data-i18n="terrain.sculpt3d.clear" hidden>Reset relief</button>
+          </div>
+          <div class="row tight">
+            <button id="s3d-export" data-i18n="terrain.sculpt3d.export" data-i18n-title="terrain.sculpt3d.export.title" title="Export welded terrain mesh with aerial orthophoto (.glb) for Blender Sculpt Mode">Export Blender (.glb)</button>
+            <button id="s3d-import" data-i18n="terrain.sculpt3d.import" data-i18n-title="terrain.sculpt3d.import.title" title="Import a sculpted .glb from Blender and merge its elevation changes">Import Blender (.glb)</button>
+          </div>
+          <div class="row tight" id="s3d-folder-row" hidden>
+            <button id="s3d-folder" data-i18n="terrain.sculpt3d.folder">Open folder</button>
+          </div>
         </div>
         </div>
       </div>
@@ -447,7 +513,27 @@
       <div id="v3-hud">
         <button id="v3-mode-orbit" class="on" title="Mouse: left drag turns around the spot under it, right drag moves, the wheel zooms toward the cursor; double-click centres on a spot. Drive plays the stage" data-i18n-title="map.v3.orbit.title" data-i18n="map.v3.orbit">Orbit</button>
         <button id="v3-mode-drive" title="Ride along the centre line at eye height (Space: play / pause)" data-i18n-title="map.v3.drive.title" data-i18n="map.v3.drive">Drive</button>
+        <button id="v3-mode-sculpt" title="Sculpt the 3D terrain mesh directly with a brush (left drag sculpts, right drag moves, Ctrl+drag turns, wheel zooms)" data-i18n-title="map.v3.sculpt.title" data-i18n="map.v3.sculpt" hidden>Sculpt 3D</button>
         <span id="v3-status"></span>
+      </div>
+      <div id="v3-sculpt-bar" hidden>
+        <button data-brush="raise" class="on" data-i18n="map.v3.sculpt.raise" data-i18n-title="map.v3.sculpt.raise.title" title="Raise ground (hold Alt to lower)">Raise</button>
+        <button data-brush="lower" data-i18n="map.v3.sculpt.lower" data-i18n-title="map.v3.sculpt.lower.title" title="Lower ground (hold Alt to raise)">Lower</button>
+        <button data-brush="smooth" data-i18n="map.v3.sculpt.smooth" data-i18n-title="map.v3.sculpt.smooth.title" title="Smooth LiDAR spikes and steps">Smooth</button>
+        <button data-brush="flatten" data-i18n="map.v3.sculpt.flatten" data-i18n-title="map.v3.sculpt.flatten.title" title="Flatten brushed area to the starting click height">Flatten</button>
+        <button data-brush="toroad" data-i18n="map.v3.sculpt.toroad" data-i18n-title="map.v3.sculpt.toroad.title" title="Cut or fill terrain smoothly to the height of the nearest road edge (hold Alt to cut high ground only)">Road level</button>
+        <span class="sep"></span>
+        <label class="v3-sl"><span data-i18n="map.v3.sculpt.radius">Radius</span><input type="range" id="v3-sculpt-r" min="0.5" max="30" step="0.25" value="8"><output id="v3-sculpt-rv">8 m</output></label>
+        <label class="v3-sl"><span data-i18n="map.v3.sculpt.strength">Strength</span><input type="range" id="v3-sculpt-s" min="0.1" max="1.0" step="0.05" value="0.5"><output id="v3-sculpt-sv">50%</output></label>
+        <span class="sep"></span>
+        <label class="v3-sl" data-i18n-title="map.v3.sculpt.lockRoad.title" title="Keep the road surface locked while sculpting verges and banks"><input type="checkbox" id="v3-sculpt-lockroad" checked> <span data-i18n="map.v3.sculpt.lockRoad">Lock road</span></label>
+        <button id="v3-sculpt-clay" class="on" data-i18n="map.v3.sculpt.clay" data-i18n-title="map.v3.sculpt.clay.title" title="Shaded relief mode with elevation delta colours (orange = raised, blue = lowered)">Relief</button>
+        <button id="v3-sculpt-wire" class="on" data-i18n="map.v3.sculpt.wire" data-i18n-title="map.v3.sculpt.wire.title" title="Show subtle mesh wireframe overlay around the brush">Mesh</button>
+        <output id="v3-sculpt-dz" style="min-width:6.2em;text-align:right;font-variant-numeric:tabular-nums;font-weight:600;"></output>
+        <span class="sep"></span>
+        <button id="v3-sculpt-undo" data-i18n="map.v3.sculpt.undo" disabled>Undo</button>
+        <button id="v3-sculpt-save" class="primary" data-i18n="map.v3.sculpt.save" disabled>Apply</button>
+        <button id="v3-sculpt-reset" data-i18n="map.v3.sculpt.reset">Reset</button>
       </div>
       <div id="v3-note" data-i18n="map.v3.older" hidden>This is the last build: what you changed since shows here once the stage is built again (Build).</div>
       <!-- the 3D view's layers: a column at the bottom right, as the map's legend (#278); their words are the map's boxes' (boxes.js label3d) -->

@@ -1285,10 +1285,36 @@ class Session:
         depth_m and finish, a fence's or barrier's offset_m, a tape's color, a barbed wire's poles when set; None: back to the rules at build), into the stage's Terrain draft (the stage file on
         Save); the view after."""
         st = self._roadside_stage(key)
-        keys = ("kind", "side", "start", "end", "depth_m", "finish", "offset_m", "color", "poles")
+        keys = ("kind", "side", "start", "end", "depth_m", "finish", "offset_m", "color", "poles", "profile", "gutter")
         clean = None if runs is None else [{k: r[k] for k in keys if r.get(k) is not None} for r in runs]
         self._edit_stage_file(st.name, lambda text: stage_mod.set_roadside_runs(text, clean))
         return self.roadside_view(key)
+
+    def road_lines_view(self, key: str) -> dict:
+        """The stage's painted road lines ([road_lines] runs, or auto-generated preview when runs is None)."""
+        from .export.road_lines import road_lines_view
+
+        st = self.stage(key)
+        if not stage_exists(st.stage_id):
+            return {"built": False, "enabled": True, "auto": True, "runs": []}
+        return road_lines_view(stage_mod.load_stage_terrain(st.stage_id))
+
+    def road_lines_generate(self, key: str) -> dict:
+        """Materialize auto-generated road lines into editable `[road_lines].runs` in the Terrain draft."""
+        from .export.road_lines import generate_line_runs
+
+        st = self._roadside_stage(key)
+        runs = generate_line_runs(st)
+        self._edit_stage_file(st.name, lambda text: stage_mod.set_road_line_runs(text, runs))
+        return self.road_lines_view(key)
+
+    def set_road_line_runs(self, key: str, runs: list[dict] | None) -> dict:
+        """Update `[road_lines].runs` in the Terrain draft (None resets to automatic generation)."""
+        st = self._roadside_stage(key)
+        keys = ("track", "style", "start", "end")
+        clean = None if runs is None else [{k: r[k] for k in keys if r.get(k) is not None} for r in runs]
+        self._edit_stage_file(st.name, lambda text: stage_mod.set_road_line_runs(text, clean))
+        return self.road_lines_view(key)
 
     # --- the rally day (GUI Props step): [rally], placed by the rules, then edited on the map ---
     def rally_view(self, key: str, drive: str | None = None) -> dict:
@@ -1375,6 +1401,97 @@ class Session:
         return self.variants(key)
 
     # --- trees planted by hand (GUI Props step): [planting] ---
+    def service_park(self, key: str) -> dict:
+        """The stage's [service_park] config (park style, optional manual pad centre [lon, lat], heading), plus the
+        available park styles and their measured footprints {park: [length_m, width_m, tp_dx, tp_dy]}."""
+        st = self.stage(key)
+        has = stage_exists(st.stage_id)
+        cfg = (
+            stage_mod.read_service_park(stage_mod.terrain_text(st.stage_id))
+            if has
+            else stage_mod.ServiceParkConfig().model_dump()
+        )
+        return {
+            "file": has,
+            "config": cfg,
+            "parks": list(stage_mod.SERVICE_PARKS),
+            "footprints": {k: list(v) for k, v in stage_mod.SERVICE_PARK_FOOTPRINTS.items()},
+        }
+
+    def set_service_park(self, key: str, change: dict) -> dict:
+        """Update [service_park] keys in the stage's Terrain draft; returns service_park() after."""
+        st = self._roadside_stage(key)
+        self._edit_stage_file(st.name, lambda text: stage_mod.set_service_park(text, change))
+        return self.service_park(key)
+
+    def terrain_edits(self, key: str) -> dict:
+        """The stage's [terrain_edits] (surface_patches and terrain_patches) plus valid options."""
+        from .core.terrain_edits import (
+            SURFACE_PATCH_KINDS,
+            TERRAIN_PATCH_MODES,
+            TerrainEditsConfig,
+            read_terrain_edits,
+        )
+
+        st = self.stage(key)
+        has = stage_exists(st.stage_id)
+        cfg = (
+            read_terrain_edits(stage_mod.terrain_text(st.stage_id))
+            if has
+            else TerrainEditsConfig().model_dump()
+        )
+        return {
+            "file": has,
+            "config": cfg,
+            "surfaces": list(SURFACE_PATCH_KINDS),
+            "modes": list(TERRAIN_PATCH_MODES),
+        }
+
+    def set_terrain_edits(self, key: str, change: dict) -> dict:
+        """Update [terrain_edits] (surface_patches / terrain_patches) in the stage's Terrain draft."""
+        from .core.terrain_edits import set_terrain_edits
+
+        st = self._roadside_stage(key)
+        self._edit_stage_file(st.name, lambda text: set_terrain_edits(text, change))
+        return self.terrain_edits(key)
+
+    def sculpt_info(self, key: str) -> dict:
+        """Summary of the stage's 3D sculpt map (<stage>.sculpt.npz) and Blender export file."""
+        from .export.sculpt import sculpt_summary
+
+        st = self.stage(key)
+        if not stage_exists(st.stage_id):
+            return {"file": False, "exists": False, "tiles": 0, "area_m2": 0.0, "max_abs_dz": 0.0, "blender_glb": None}
+        return {"file": True} | sculpt_summary(st.stage_id)
+
+    def apply_sculpt_3d(self, key: str, tris_ir: list) -> dict:
+        """Merge modified 3D terrain triangles from viewer3d into <stage>.sculpt.npz."""
+        from .builds.sculpt_tools import apply_3d_triangles
+
+        st = self._roadside_stage(key)
+        return {"file": True} | apply_3d_triangles(st.name, tris_ir, mode="add")
+
+    def clear_sculpt(self, key: str) -> dict:
+        """Remove <stage>.sculpt.npz to restore original LiDAR terrain."""
+        from .export.sculpt import clear_sculpt
+
+        st = self._roadside_stage(key)
+        return {"file": True} | clear_sculpt(st.name)
+
+    def export_blender_sculpt(self, key: str) -> dict:
+        """Export welded, orthophoto-textured terrain + road guide as <stage>_sculpt_blender.glb."""
+        from .builds.sculpt_tools import export_blender_glb
+
+        st = self._roadside_stage(key)
+        return export_blender_glb(st.name)
+
+    def import_blender_sculpt(self, key: str, glb_path: str) -> dict:
+        """Diff a Blender-sculpted .glb against the exported base mesh and save Δz into <stage>.sculpt.npz."""
+        from .builds.sculpt_tools import import_blender_glb
+
+        st = self._roadside_stage(key)
+        return {"file": True} | import_blender_glb(st.name, Path(glb_path))
+
     def planting(self, key: str) -> dict:
         """The stage's trees planted by hand: {"trees": [{at, kind, height}], "most": how many it may have}."""
         from .core.planting import MAX_TREES
@@ -1454,9 +1571,11 @@ class Session:
             except (StageError, OSError) as e:
                 error = e
         support = self._scenery_support(stage, has, error)
+        from .export.building_library import BuildingLibrary
         from .export.scenery import auto_palette  # the export's tables: loaded when the Terrain step asks
 
         auto, known = auto_palette(support.get("country"))
+        b_catalog = BuildingLibrary.discover(stage, str(config.get("building_library") or "")).catalog_summary()
         return {
             "config": config,
             "support": {k: v for k, v in support.items() if k != "country"},
@@ -1468,6 +1587,7 @@ class Session:
             "auto_palette": auto,
             "auto_palette_known": known,
             "clearance_min": stage_mod.SCENERY_CLEARANCE_M,
+            "building_catalog": b_catalog,
             "file": has,
             "data": self._scenery_data(st.stage_id, stage) if has else None,
         }

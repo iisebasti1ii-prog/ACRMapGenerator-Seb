@@ -26,6 +26,7 @@ const RALLY = {
   bocage_hedge: { name: "Bocage hedgerow", plural: "Bocage hedgerows", color: "#43a047", casing: "#1b5e20" },
   gravel_cut: { name: "Gravel apex cut", plural: "Gravel apex cuts", color: "#bcaaa4", casing: "#5d4037" },
   power_line: { name: "Power line (with wires)", plural: "Power lines", color: "#ffca28", casing: "#263238" },
+  road_marking: { name: "Road marking (STOP / Yield / Crosswalk)", plural: "Road markings", color: "#f5f5f5", casing: "#37474f" },
   no_public: { name: "No-public sign", plural: "No-public signs", color: "#ba68c8", size: [0.5, 0.1] },
   junction_arrow: { name: "Junction arrow", plural: "Junction arrows", color: "#f4793a", size: [0.53, 0.1] },
   distance_sign: { name: "Distance board", plural: "Distance boards", color: "#f2f2f2", size: [0.48, 0.1] },
@@ -57,6 +58,7 @@ const RALLY = {
   wood_stack: { name: "Wood stack", plural: "Wood stacks", color: "#795548", size: [2.0, 1.3] },
   straw_stack: { name: "Straw stack", plural: "Straw stacks", color: "#d4a94a", size: [4.4, 4.4] },
   trailer: { name: "Farm trailer", plural: "Farm trailers", color: "#607d8b", size: [2.6, 4.8] },
+  custom_building: { name: "Custom building (.glb)", plural: "Custom buildings", color: "#8d6e63", size: [11.0, 7.0] },
   spectator: { name: "Spectator", plural: "Spectators", color: "#ffd54f", size: [0.5, 0.3] },
   spectator_group: { name: "Spectator group", plural: "Spectator groups", color: "#ffd54f" }, // the tool's only: spectators and a tape (rally_groups.js)
 };
@@ -87,7 +89,8 @@ const RALLY_CATEGORIES = {
   spectators: { color: "#fbc02d", ink: "#212121", kinds: ["spectator_group", "spectator"] },
   road_signs: { color: "#1565c0", kinds: ["curve_marker", "french_sign"] },
   rural: { color: "#5d4037", kinds: ["power_pole", "bus_stop", "wayside_cross", "farm_gate", "wood_stack", "straw_stack", "trailer"] },
-  lines: { color: "#c62828", kinds: ["tape", "crowd_barrier", "bocage_hedge", "gravel_cut", "power_line"] },
+  buildings: { color: "#6d4c41", kinds: ["custom_building"] },
+  lines: { color: "#c62828", kinds: ["tape", "crowd_barrier", "bocage_hedge", "gravel_cut", "power_line", "road_marking"] },
   trees: { color: "#2e7d32", kinds: ["tree_broadleaf", "tree_conifer"] }, // not the rally day's: planting.js
 };
 for (const c of Object.values(RALLY_CATEGORIES)) c.ink = c.ink || "#fff";
@@ -109,7 +112,7 @@ const rallyCategory = (kind) => Object.keys(RALLY_CATEGORIES).find((c) => RALLY_
 const TAPE_COLORS = { "": "#d50000", red: "#b71c1c", green: "#2e7d32" };
 // drawn as a line, point by point (core/rally.py LINES); the others are put at a place
 const RALLY_LINES = RALLY_CATEGORIES.lines.kinds;
-const RALLY_BY_HAND = ["chicane", "crowd_barriers", "parked", "bocage_lines", "french_signs", "rural"]; // the groups no rule places (core/rally.py BY_HAND)
+const RALLY_BY_HAND = ["chicane", "crowd_barriers", "parked", "bocage_lines", "road_markings", "french_signs", "rural", "buildings"]; // the groups no rule places (core/rally.py BY_HAND)
 const RALLY_ROUND = ["bale_left", "bale_right", "cone", "spectator", "corner_cut", "hay_bale_standing", "straw_bale_standing", "power_pole"];
 const RALLY_CARS = RALLY_CATEGORIES.vehicles.kinds;
 // the vehicles from above, in a box of 24 x 60 stretched to their size, the nose up: a car's body, its windows all
@@ -163,6 +166,7 @@ const RALLY_GROUPS = {
   tape: "tape",
   crowd_barriers: "crowd_barrier",
   bocage_lines: "bocage_hedge",
+  road_markings: "road_marking",
   no_public: "no_public",
   course: "junction_arrow",
   french_signs: "curve_marker",
@@ -170,6 +174,7 @@ const RALLY_GROUPS = {
   vehicles: "ambulance",
   parked: "parked_car",
   rural: "bus_stop",
+  buildings: "custom_building",
   chicane: "bale_left",
   public: "spectator",
 };
@@ -361,6 +366,16 @@ const RALLY_PICTURE = {
   tree_broadleaf: [
     "A tree of the stage's country, planted by hand: a click for one, hold the button down and move for a row",
     RP_GROUND + '<path d="M106 62V34" stroke="#6d4c41" stroke-width="4"/><circle cx="106" cy="22" r="16" fill="#7cb342"/><circle cx="95" cy="30" r="10" fill="#689f38"/><circle cx="118" cy="29" r="10" fill="#689f38"/>',
+  ],
+  custom_building: [
+    "Custom .glb building from your library (Normandy starter pack or Documents/ACR Map Generator/library/buildings): auto-hides overlapping BD TOPO buildings. Solid",
+    RP_GROUND + '<path d="M74 62V36h52v26z" fill="#b8aa96" stroke="#4e342e"/><path d="M70 37L100 18l30 19z" fill="#455a64" stroke="#263238"/><rect x="95" y="46" width="10" height="16" fill="#5d4037"/><rect x="80" y="42" width="9" height="9" fill="#37474f"/><rect x="111" y="42" width="9" height="9" fill="#37474f"/>',
+  ],
+  road_marking: [
+    "Transversal white road marking drawn with two clicks (length and orientation): STOP bar, yield dashed line, or pedestrian crosswalk with configurable spacing and stripe length",
+    RP_GROUND +
+      '<rect x="6" y="54" width="60" height="6" fill="#eceae2" stroke="#455a64" stroke-width=".6"/>' +
+      '<rect x="78" y="54" width="10" height="6" fill="#eceae2"/><rect x="94" y="54" width="10" height="6" fill="#eceae2"/><rect x="110" y="54" width="10" height="6" fill="#eceae2"/><rect x="126" y="54" width="10" height="6" fill="#eceae2"/>',
   ],
   tree_conifer: [
     "A conifer of the stage's country, planted by hand: a click for one, hold the button down and move for a row",

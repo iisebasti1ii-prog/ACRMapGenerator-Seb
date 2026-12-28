@@ -83,7 +83,7 @@ def test_what_does_not_read_is_refused(bad):
 
 def test_every_kind_has_a_group_and_a_piece():
     assert sorted(k for g in GROUPS.values() for k in g) == sorted(KINDS)
-    procedural = {"tape", "spectator", "bocage_hedge", "gravel_cut", "power_line"}
+    procedural = {"tape", "spectator", "bocage_hedge", "gravel_cut", "power_line", "road_marking", "custom_building"}
     several = {f"{k}_{m}_{c}" for k, v in rally.MODELS.items() if k not in procedural for m, cs in v.items() for c in cs if cs}
     several |= {f"{k}_{m}" for k, v in rally.MODELS.items() if k not in procedural for m, cs in v.items() if not cs}
     assert set(KINDS) - procedural - set(rally.MODELS) | several == set(ro.PIECES)
@@ -100,6 +100,7 @@ def test_each_drive_has_the_signs_points_vehicles_course_marking_and_chicanes_of
         "bocage_hedge",
         "gravel_cut",
         "power_line",
+        "road_marking",
         "no_public",
         "curve_marker",
         "french_sign",
@@ -114,6 +115,7 @@ def test_each_drive_has_the_signs_points_vehicles_course_marking_and_chicanes_of
         "wood_stack",
         "straw_stack",
         "trailer",
+        "custom_building",
         "spectator",
     }
     assert not set(rally.GROUPED) & set(rally.DRIVE_KINDS)  # a group of spectators and its tape: shared
@@ -1014,15 +1016,15 @@ def test_gravel_cut_free_polyline_places_on_surface_tilted_stones():
 
 
 def test_power_line_free_polyline_places_poles_and_catenary_strips(tmp_path):
-    line = np.array([[20.0, 8.0], [120.0, 8.0]])  # 100 m span -> poles at 0, ~33, ~67, 100 m
-    for model, expected_wires in (("wood", 2), ("tall", 3), ("arm", 2), ("wales", 2)):
+    line = np.array([[20.0, 8.0], [120.0, 8.0]])  # 100 m span -> exact 2 user poles (no auto intermediate poles)
+    for model, expected_wires in (("wood", 2), ("tall", 3), ("arm", 3), ("wales", 2)):
         block, meshes = ro.build([{"kind": "power_line", "model": model, "line": line}], road(400.0), (0.0, 0.0))
         tpl = block["templates"]
         assert set(tpl) == set(meshes) and block["rally"] == {"power_line": 1}
         pole_tpl = ro.PREFIX + ro.POWER_LINE_MODELS[model][0]
         poles = [i for i in block["instances"] if i["template"] == pole_tpl]
         wires = [i for i in block["instances"] if i["template"].startswith("acrmg_rally_power_wire_")]
-        assert len(poles) == 4 and len(wires) == expected_wires
+        assert len(poles) == 2 and len(wires) == expected_wires
         for w in wires:
             wtpl = tpl[w["template"]]
             assert wtpl["on_road"] and wtpl["decor"] and "acr_tape" not in wtpl
@@ -1030,6 +1032,11 @@ def test_power_line_free_polyline_places_poles_and_catenary_strips(tmp_path):
             assert strip["texture"] == ro.POWER_WIRE_TEXTURE and strip["height_m"] == ro.POWER_WIRE_H
             pts = np.asarray(strip["line"], float)
             assert pts[:, 1].min() < pts[0, 1] - 0.15  # hangs in a catenary below attachment points
+    # 4 clicked poles -> exactly 4 poles at those vertices
+    line4 = np.array([[20.0, 8.0], [85.0, 8.0], [160.0, 10.0], [230.0, 12.0]])
+    b4, _ = ro.build([{"kind": "power_line", "model": "arm", "line": line4}], road(400.0), (0.0, 0.0))
+    p4 = [i for i in b4["instances"] if i["template"] == ro.PREFIX + "power_pole_arm"]
+    assert len(p4) == 4
     # DDS cable texture writes cleanly
     n = ro.write_power_wire(tmp_path)
     dds = tmp_path / ro.POWER_WIRE_TEXTURE

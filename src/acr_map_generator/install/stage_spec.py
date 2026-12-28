@@ -201,6 +201,12 @@ def marshals(st: Stage) -> bool:
     return marshals_on(st.config.rally)
 
 
+def service_park(st: Stage) -> str | None:
+    """The stage file's [service_park] park choice (None when 'auto', else e.g. 'AlsaceServicePark' or 'none')."""
+    park = st.config.service_park.park
+    return None if park == "auto" else park
+
+
 def set_road_look(stage_id: str, kind: str, look: str) -> None:
     """Keep the road's look for one surface kind (Tarmac, Gravel, Snow) in the stage file's [install] (auto: the kind
     goes), as 2 · Terrain writes it; the other kinds' stay."""
@@ -389,6 +395,7 @@ def spec_args(
     native: str | None = None,
     marshals: bool = False,
     art: tuple[Path | None, dict] | None = None,
+    service_park: str | None = None,
 ) -> list[str]:
     """gen-ir-spec.ps1's arguments for a stage; time_zone: the legal time of its sky (sky_time_zone); style: its road
     look (road_style); out_dir: where the spec is written (specs_dir); styles: the other surface kinds' looks
@@ -457,5 +464,7 @@ def spec_args(
         args.append("-EdgePosts")
     if marshals:
         args.append("-Marshals")
+    if service_park:
+        args += ["-ServicePark", service_park]
     args.append("-ReplayCameras")  # always: without it the replay's cameras stay beside the host level's road (#2)
     return args

@@ -86,7 +86,7 @@ MARGIN = 5.0  # m beyond max_distance_m that is read too, so the objects at the 
 
 def scenery_band(cfg) -> float:
     """m either side of the line that the scenery step reads the points in ([scenery] cfg)."""
-    far = cfg.far_trees_m if cfg.trees else 0.0  # as process/scenery reads the far trees
+    far = max(cfg.far_trees_m if cfg.trees else 0.0, getattr(cfg, "far_buildings_m", 0.0) if cfg.buildings else 0.0)
     return SCENERY_SLACK + max(cfg.max_distance_m, far) + MARGIN + PAD
 
 

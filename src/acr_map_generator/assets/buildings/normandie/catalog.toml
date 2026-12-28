@@ -1,0 +1,81 @@
+# Pack de démarrage Normandie — bibliothèque de bâtiments .glb
+#
+# Pour utiliser vos propres modèles Blender (20-30 maisons normandes, corps de ferme, églises...) :
+#   1. Créez le dossier : Documents\ACR Map Generator\library\buildings\
+#      (ou <votre_projet>\library\buildings\ pour une spéciale précise)
+#   2. Exportez depuis Blender en glTF Binary (.glb) avec textures empaquetées (BaseColor + Normal/ORM optionnels)
+#      - Orientation : façade avant tournée vers -Y dans Blender (vue Numpad 1)
+#      - Origine : base du bâtiment à Z = 0, échelle réelle en mètres
+#   3. Copiez un catalog.toml (ou laissez les .glb en détection automatique).
+#      Un id identique à celui ci-dessous remplace automatiquement le modèle de démarrage.
+
+[[building]]
+id = "longere_pierre_rdc"
+label = "Longère normande pierre (RDC)"
+file = "longere_pierre_rdc.glb"
+usage = ["residential"]
+floors = 1
+front = "-Y"
+style = ["stone", "slate"]
+scale_range = [0.68, 1.45]
+
+[[building]]
+id = "maison_normande_pierre_r1"
+label = "Maison normande crépi & pierre (RDC+1)"
+file = "maison_normande_pierre_r1.glb"
+usage = ["residential"]
+floors = 2
+front = "-Y"
+style = ["plaster", "stone", "tile"]
+scale_range = [0.68, 1.45]
+
+[[building]]
+id = "maison_colombages_r1"
+label = "Maison colombages (RDC+1)"
+file = "maison_colombages_r1.glb"
+usage = ["residential"]
+floors = 2
+front = "-Y"
+style = ["wood", "plaster", "tile"]
+scale_range = [0.68, 1.45]
+
+[[building]]
+id = "maison_bourg_r2"
+label = "Maison de bourg (RDC+2)"
+file = "maison_bourg_r2.glb"
+usage = ["residential", "industrial"]
+floors = 3
+front = "-Y"
+style = ["plaster", "stone", "slate"]
+scale_range = [0.68, 1.45]
+
+[[building]]
+id = "hangar_agricole"
+label = "Hangar agricole bois/tôle"
+file = "hangar_agricole.glb"
+usage = ["agricultural", "industrial"]
+floors = 1
+front = "-Y"
+style = ["wood", "metal"]
+scale_range = [0.60, 1.65]
+
+[[building]]
+id = "grange_annexe"
+label = "Grange / Annexe pierre (RDC)"
+file = "grange_annexe.glb"
+usage = ["outbuilding", "agricultural"]
+floors = 1
+front = "-Y"
+style = ["stone", "slate"]
+scale_range = [0.60, 1.55]
+
+[[building]]
+id = "eglise_rurale"
+label = "Église rurale normande"
+file = "eglise_rurale.glb"
+usage = ["religious"]
+floors = 2
+front = "-Y"
+style = ["stone", "slate"]
+scale_range = [0.65, 1.65]
+always_detailed = true

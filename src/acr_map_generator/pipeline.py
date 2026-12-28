@@ -382,6 +382,12 @@ def _menu_fingerprint(st: Stage) -> dict:
     return fingerprint(st)
 
 
+def _sculpt_fingerprint(st: Stage) -> str:
+    from .export.sculpt import sculpt_fingerprint
+
+    return sculpt_fingerprint(st.name)
+
+
 def _stage_ir(st: Stage):
     from .export.stage_ir import export_all
 
@@ -596,6 +602,8 @@ STEPS: list[Step] = [
         code=_code(
             (
                 "process/scenery.py",
+                "sources/buildings/__init__.py",
+                "sources/buildings/france_ign.py",
                 "process/landuse.py",
                 "process/imagery.py",
                 "{pointcloud}",
@@ -623,6 +631,9 @@ STEPS: list[Step] = [
             (
                 "export/package.py",
                 "export/terrain_mesh.py",
+                "core/terrain_edits.py",
+                "export/terrain_edits.py",
+                "export/sculpt.py",
                 "export/road_outline.py",
                 "export/gltf.py",
                 "export/images.py",
@@ -645,6 +656,17 @@ STEPS: list[Step] = [
             "scenery": st.config.scenery.model_dump(),
             **({"planting": st.config.planting.model_dump()} if st.config.planting.trees else {}),
             "rally": st.config.rally.model_dump(exclude=set(rally_mod.INSTALL_ONLY)),  # the marshals: the install's
+            **(
+                {"service_park": st.config.service_park.model_dump()}
+                if st.config.service_park.at is not None
+                else {}
+            ),
+            **(
+                {"terrain_edits": st.config.terrain_edits.model_dump()}
+                if not st.config.terrain_edits.empty
+                else {}
+            ),
+            **({"sculpt_3d": sf} if (sf := _sculpt_fingerprint(st)) else {}),
             # the builder places the game's meshes by reference: the scenery's caps (export/scenery.caps)
             "game_mesh_by_reference": _by_reference(),
         },
@@ -669,6 +691,7 @@ STEPS: list[Step] = [
                 "export/ir_objects.py",
                 "export/road_lines.py",
                 "export/scenery.py",
+                "export/building_library.py",
                 "export/facades.py",
                 "process/scenery.py",
                 "process/landuse.py",
@@ -676,6 +699,9 @@ STEPS: list[Step] = [
                 "core/laz.py",
                 "export/game_assets.py",
                 "export/terrain_mesh.py",
+                "core/terrain_edits.py",
+                "export/terrain_edits.py",
+                "export/sculpt.py",
                 "export/road_outline.py",
                 "export/banks.py",
                 "export/gltf.py",

@@ -85,6 +85,7 @@ const PROP_SETS = [
   { id: "vehicles", cat: "vehicles", name: "Vehicles", how: "point" },
   { id: "road-signs", cat: "road_signs", name: "Road signs", how: "point" },
   { id: "rural", cat: "rural", name: "Rural props", how: "point" },
+  { id: "buildings", cat: "buildings", name: "Buildings (.glb)", how: "point" },
   { id: "spectators", cat: "spectators", name: "Spectators", how: "point" },
   { id: "trees", cat: "trees", name: "Trees", how: "plant" },
 ];
@@ -138,6 +139,7 @@ const ICONS = {
   bocage_hedge: '<circle cx="6" cy="11" r="4" /><circle cx="11" cy="9" r="5" /><circle cx="15" cy="12" r="3.5" /><path d="M2 16h16" />',
   gravel_cut: '<path d="M3 16c4-6 10-6 14 0" stroke-dasharray="2 2" /><circle cx="7" cy="12" r=".9" fill="currentColor" /><circle cx="10" cy="10" r=".9" fill="currentColor" /><circle cx="13" cy="12" r=".9" fill="currentColor" /><circle cx="10" cy="14" r=".9" fill="currentColor" />',
   power_line: '<path d="M4 17V4M16 17V4M2 6h4M14 6h4" /><path d="M4 6Q10 11 16 6" stroke-width="1.2" />',
+  road_marking: '<path d="M3 5h14M3 9h14M3 13h14M3 17h14" stroke-width="2" stroke-dasharray="3 2" />',
   curve_marker: '<rect x="7" y="3" width="6" height="14" rx=".5" /><path d="M7 7h6M7 12h6" />',
   french_sign: '<path d="M10 12v6" /><path d="M10 3l7 10H3z" />',
   power_pole: '<path d="M10 18V2M5 5h10M7 8h6" />',
@@ -147,6 +149,7 @@ const ICONS = {
   wood_stack: '<rect x="3" y="6" width="14" height="11" rx=".5" /><path d="M3 10h14M3 13.5h14M8 6v11M12 6v11" stroke-width="1.1" />',
   straw_stack: '<path d="M3 17v-6l4-5h6l4 5v6z" /><path d="M3 11h14M7 11v6M13 11v6" stroke-width="1.1" />',
   trailer: '<rect x="3" y="6" width="11" height="8" rx="1" /><path d="M14 12h4" /><circle cx="6.5" cy="15.5" r="1.8" /><circle cx="11.5" cy="15.5" r="1.8" />',
+  custom_building: '<path d="M3 10L10 4l7 6v7H3z" /><path d="M8 17v-5h4v5" />',
   tape_line: '<path d="M4 4v14M16 4v14" /><path d="M4 7c4 2.5 8 2.5 12 0" stroke-dasharray="3 2" stroke-width="2.4" />',
   barbed_wire: '<path d="M4 3l.8 7-.8 8M16 3l-.8 7 .8 8" /><path d="M4 6c4 1.5 8 1.5 12 0M4 11c4 1.5 8 1.5 12 0" stroke-width="1" /><path d="M7 6l2 2M9 6l-2 2M12 6l2 2M14 6l-2 2M7 11l2 2M9 11l-2 2M12 11l2 2M14 11l-2 2" stroke-width=".8" />',
   safety_net: '<path d="M4 4v14M16 4v14" /><path d="M4 6h12M4 13h12" stroke-width="1.4" /><path d="M5 13l3.5-7 3.5 7 3.5-7M5 6l3.5 7 3.5-7 3.5 7" stroke-width=".7" />',

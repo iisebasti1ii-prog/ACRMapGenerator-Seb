@@ -83,6 +83,75 @@ def decode_bc1(data: bytes, w: int, h: int) -> np.ndarray:
     return np.clip(np.rint(img[:h, :w]), 0, 255).astype(np.uint8)
 
 
+def _encode_bc4_channel(ch: np.ndarray) -> np.ndarray:
+    """Encode a single H x W uint8 channel into BC4 8-byte blocks (returns (n_blocks, 8) uint8)."""
+    h, w = ch.shape[:2]
+    ph, pw = max(4, (h + 3) // 4 * 4), max(4, (w + 3) // 4 * 4)
+    if (ph, pw) != (h, w):
+        ch = np.pad(ch, ((0, ph - h), (0, pw - w)), mode="edge")
+    bh, bw = ph // 4, pw // 4
+    px = ch.reshape(bh, 4, bw, 4).transpose(0, 2, 1, 3).reshape(-1, 16).astype(np.float32)
+    a0 = px.max(axis=1)
+    a1 = px.min(axis=1)
+    # 8-value interpolation mode requires a0 > a1; when flat, set a0 == a1 and index 0
+    span = np.maximum(a0 - a1, 1.0)
+    # palette: [a0, a1, (6*a0+a1)/7, (5*a0+2*a1)/7, ..., (a0+6*a1)/7]
+    step = np.clip(np.rint((a0[:, None] - px) * 7.0 / span[:, None]), 0, 7).astype(np.uint64)
+    # remap linear step 0..7 to BC4 index order: 0->0, 7->1, k(1..6)->k+1
+    idx = np.where(step == 0, 0, np.where(step == 7, 1, step + 1)).astype(np.uint64)
+    flat = a0 == a1
+    idx[flat] = 0
+    bits = (idx << (3 * np.arange(16, dtype=np.uint64))).sum(axis=1)
+    out = np.empty((len(px), 8), dtype=np.uint8)
+    out[:, 0] = a0.astype(np.uint8)
+    out[:, 1] = a1.astype(np.uint8)
+    for k in range(6):
+        out[:, 2 + k] = ((bits >> (8 * k)) & 0xFF).astype(np.uint8)
+    return out
+
+
+def encode_bc5(img: np.ndarray) -> bytes:
+    """BC5 (ATI2 / tangent-space normal RG) blocks of an H x W x 2..3 uint8 image."""
+    r = _encode_bc4_channel(img[..., 0])
+    g = _encode_bc4_channel(img[..., 1])
+    return np.concatenate([r, g], axis=1).tobytes()
+
+
+def write_bc5_dds(path: Path, img: np.ndarray) -> int:
+    """BC5 DDS with full mip chain (FourCC ATI2) for UE5 normal maps. img: H x W x 3 uint8."""
+    mips = mip_chain(img)
+    blobs = [encode_bc5(m) for m in mips]
+    h, w = img.shape[:2]
+    flags = 0x1 | 0x2 | 0x4 | 0x1000 | 0x20000 | 0x80000
+    header = struct.pack(
+        "<4s7I44x8I5I",
+        b"DDS ",
+        124,
+        flags,
+        h,
+        w,
+        len(blobs[0]),
+        0,
+        len(mips),
+        32,
+        0x4,
+        int.from_bytes(b"ATI2", "little"),
+        0,
+        0,
+        0,
+        0,
+        0,
+        0x401008,
+        0,
+        0,
+        0,
+        0,
+    )
+    data = header + b"".join(blobs)
+    path.write_bytes(data)
+    return len(data)
+
+
 def write_bc1_dds(path: Path, img: np.ndarray) -> int:
     """BC1 DDS with the full mip chain (legacy header, FourCC DXT1). Returns the file size in bytes."""
     mips = mip_chain(img)

@@ -278,9 +278,10 @@ def _rural() -> dict[str, Piece]:
 
 PIECES |= _rural()
 
-# Free-placement bocage hedgerow bushes & airy coppice stems (organic ACR foliage, drive-through decor)
+# Free-placement bocage hedgerow bushes & coppice stems (organic ACR foliage, drive-through decor)
 BOCAGE_STEP = 2.2
-BOCAGE_AIRY_STEP = 3.2
+BOCAGE_COPPICE_STEP = 1.35
+BOCAGE_AIRY_STEP = 2.5
 BOCAGE_SINK = 0.25
 BOCAGE_BUSHES: dict[str, tuple[str, float, float]] = {
     # name -> (UE mesh path, native height m, half-radius m)
@@ -354,7 +355,7 @@ POWER_LINE_MODELS: dict[str, tuple[str, tuple[tuple[float, float], ...]]] = {
     # model -> (pole piece, ((lateral offset across line m, wire height m), ...))
     "wood": ("power_pole_wood_low", ((-0.16, 6.20), (0.16, 5.80))),
     "tall": ("power_pole_tall", ((-0.25, 9.84), (0.25, 9.84), (0.0, 9.34))),
-    "arm": ("power_pole_arm", ((-0.35, 9.30), (-0.95, 9.30))),
+    "arm": ("power_pole_arm", ((-0.45, 6.50), (-1.10, 6.50), (-0.32, 7.65))),
     "wales": ("power_pole_wales", ((-0.20, 6.50), (0.20, 5.75))),
 }
 
@@ -762,8 +763,165 @@ def _net(key: str, ties: np.ndarray, at: np.ndarray, ids: list[str]) -> tuple[di
     }, (*_ribbon(top, h=NET_H), "rally_net")
 
 
+def _draped_rect(
+    p0: np.ndarray,
+    u_vec: np.ndarray,
+    v_vec: np.ndarray,
+    u0: float,
+    u1: float,
+    v0: float,
+    v1: float,
+    stand,
+    ox: float,
+    oy: float,
+    orig_ir: np.ndarray,
+    lift: float = 0.014,
+) -> tuple[list[list[float]], list[list[float]], list[list[float]], list[list[int]]]:
+    """One ground-draped rectangular paint patch sampled on `stand(xy) + lift`, returned in local IR coords."""
+    nu = max(2, int(np.ceil((u1 - u0) / 0.45)) + 1)
+    nv = max(2, int(np.ceil((v1 - v0) / 0.45)) + 1)
+    us = np.linspace(u0, u1, nu)
+    vs = np.linspace(v0, v1, nv)
+    uu, vv = np.meshgrid(us, vs, indexing="ij")
+    en = p0[None, None, :] + uu[..., None] * u_vec[None, None, :] + vv[..., None] * v_vec[None, None, :]
+    z = stand(en.reshape(-1, 2)).reshape(nu, nv) + lift
+    pts = np.empty((nu, nv, 3), dtype=np.float64)
+    pts[..., 0] = en[..., 0] - ox - orig_ir[0]
+    pts[..., 1] = z - orig_ir[1]
+    pts[..., 2] = oy - en[..., 1] - orig_ir[2]
+    pos_l: list[list[float]] = []
+    nrm_l: list[list[float]] = []
+    uv_l: list[list[float]] = []
+    tris_l: list[list[int]] = []
+    for i in range(nu - 1):
+        for j in range(nv - 1):
+            p00, p10, p11, p01 = pts[i, j], pts[i + 1, j], pts[i + 1, j + 1], pts[i, j + 1]
+            cr = np.cross(p10 - p00, p11 - p00)
+            if cr[1] < 0.0:
+                q = (p00, p01, p11, p10)
+                q_uv = [[us[i], vs[j]], [us[i], vs[j + 1]], [us[i + 1], vs[j + 1]], [us[i + 1], vs[j]]]
+                n = -cr
+            else:
+                q = (p00, p10, p11, p01)
+                q_uv = [[us[i], vs[j]], [us[i + 1], vs[j]], [us[i + 1], vs[j + 1]], [us[i], vs[j + 1]]]
+                n = cr
+            ln = float(np.linalg.norm(n)) or 1.0
+            nv3 = (n / ln).astype(np.float32).tolist()
+            base = len(pos_l)
+            pos_l.extend([v.astype(np.float32).tolist() for v in q])
+            nrm_l.extend([nv3, nv3, nv3, nv3])
+            uv_l.extend([[float(a) * 0.8, float(b) * 0.8] for a, b in q_uv])
+            tris_l.append([base, base + 1, base + 2])
+            tris_l.append([base, base + 2, base + 3])
+    return pos_l, nrm_l, uv_l, tris_l
+
+
+def _build_road_marking_mesh(
+    line: np.ndarray,
+    model: str,
+    gap_m: float | None,
+    length_m: float | None,
+    side: str | None,
+    stand,
+    ox: float,
+    oy: float,
+):
+    """Build a ground-draped weathered white paint `TexturedMesh` for STOP, yield, or crosswalk.
+    For STOP and yield, also adds the perpendicular continuous axial line (0.12 m wide, 0.25 m past the last
+    bar/square at P2, extending `length_m` default 10.0 m on `side` ('right' or 'left'))."""
+    from .gltf import TexturedMesh
+
+    p0 = np.asarray(line[0], dtype=np.float64)[:2]
+    p1 = np.asarray(line[-1], dtype=np.float64)[:2]
+    diff = p1 - p0
+    total_len = float(np.hypot(diff[0], diff[1]))
+    if total_len < 0.3:
+        return None, None
+    u_vec = diff / total_len
+    v_vec = np.array([-u_vec[1], u_vec[0]], dtype=np.float64)
+    z0 = float(stand(p0[None, :])[0])
+    orig_ir = np.array([float(p0[0] - ox), z0, float(oy - p0[1])], dtype=np.float64)
+
+    rects: list[tuple[float, float, float, float]] = []
+    if model == "stop":
+        # Continuous 0.50 m thick French STOP line along drawn segment
+        rects.append((0.0, total_len, -0.25, 0.25))
+        u_last = total_len
+    elif model == "yield":
+        # French cédez-le-passage: 0.50 m × 0.50 m squares spaced by 0.50 m, centered along drawn segment
+        sw, gp = 0.50, 0.50
+        period = sw + gp
+        n_sq = max(1, int(np.floor((total_len + gp + 1e-6) / period)))
+        used_len = n_sq * sw + (n_sq - 1) * gp
+        u_start = max(0.0, 0.5 * (total_len - used_len))
+        u_last = 0.0
+        for k in range(n_sq):
+            a = u_start + k * period
+            b = min(total_len, a + sw)
+            if b - a > 0.1:
+                rects.append((a, b, -0.25, 0.25))
+                u_last = b
+    else:
+        # Crosswalk (passage piéton): 0.50 m wide stripes, user-configurable gap_m (0.50 m) and length_m (2.50 m)
+        sw = 0.50
+        gp = float(gap_m) if gap_m is not None else 0.50
+        sl = float(length_m) if length_m is not None else 2.50
+        period = sw + gp
+        n_st = max(1, int(np.floor((total_len + gp + 1e-6) / period)))
+        used_len = n_st * sw + (n_st - 1) * gp
+        u_start = max(0.0, 0.5 * (total_len - used_len))
+        half_l = sl * 0.5
+        for k in range(n_st):
+            a = u_start + k * period
+            b = min(total_len, a + sw)
+            if b - a > 0.1:
+                rects.append((a, b, -half_l, half_l))
+        u_last = 0.0
+
+    # Perpendicular continuous approach line (0.12 m wide, default 5.0 m):
+    # - yield: 0.25 m gap past last square at P2
+    # - stop: flush against the end of the STOP bar at P2 (0 m gap)
+    if model in ("stop", "yield") and u_last > 0.0:
+        app_len = float(length_m) if length_m is not None else 5.0
+        if app_len > 0.2:
+            gap_u = 0.25 if model == "yield" else 0.0
+            u_a = u_last + gap_u
+            u_b = u_a + 0.12
+            if side == "left":
+                rects.append((u_a, u_b, -0.25, -0.25 + app_len))
+            else:
+                rects.append((u_a, u_b, 0.25 - app_len, 0.25))
+
+    pos_all: list[list[float]] = []
+    nrm_all: list[list[float]] = []
+    uv_all: list[list[float]] = []
+    tri_all: list[list[int]] = []
+    for u0, u1, v0, v1 in rects:
+        p, n, uv, tr = _draped_rect(p0, u_vec, v_vec, u0, u1, v0, v1, stand, ox, oy, orig_ir)
+        off = len(pos_all)
+        pos_all.extend(p)
+        nrm_all.extend(n)
+        uv_all.extend(uv)
+        tri_all.extend([[a + off, b + off, c + off] for a, b, c in tr])
+    if not tri_all:
+        return None, None
+    mesh = TexturedMesh(
+        positions=np.asarray(pos_all, dtype=np.float32),
+        normals=np.asarray(nrm_all, dtype=np.float32),
+        uvs=np.asarray(uv_all, dtype=np.float32),
+        primitives={"road_marking_paint": np.asarray(tri_all, dtype=np.uint32)},
+    )
+    return mesh, [round(float(orig_ir[0]), 3), round(float(orig_ir[1]), 3), round(float(orig_ir[2]), 3)]
+
+
+def _mesh_tri_count(m) -> int:
+    if hasattr(m, "primitives"):
+        return int(sum(len(t) for t in m.primitives.values()))
+    return int(len(m[2]))
+
+
 def build(objects: list[dict], track: Track, origin, livery: str = "spain", winter: bool = False, seed: int = 1,
-          side_roads=(), stand=None) -> tuple[dict | None, dict]:  # fmt: skip
+          side_roads=(), stand=None, mat_bank=None) -> tuple[dict | None, dict]:  # fmt: skip
     """The IR `objects` block (None: nothing) and the preview meshes {template: (positions, normals, triangles,
     material)} of the rally day's objects (E, N: rally.place's, or the stage file's). stand(points) -> heights: the
     ground as built (None: the track's). livery: an ambulance's without a model."""
@@ -774,7 +932,9 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
     rng = np.random.default_rng([seed, 0xC0A7])
     dress = np.random.default_rng([seed, 0xC107])  # its own: who they are and their pose stay as without it
     who = _WINTER if winter else _SUMMER + _AUTUMN
-    points = [(i, o) for i, o in enumerate(objects) if o["kind"] not in (*LINES, BARBED_WIRE, SAFETY_NET)]
+    points = [
+        (i, o) for i, o in enumerate(objects) if o["kind"] not in (*LINES, BARBED_WIRE, SAFETY_NET, "custom_building")
+    ]
     instances: list[dict] = []
     used: set[str] = set()
     people: set[tuple[str, str]] = set()
@@ -914,7 +1074,9 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
             continue
         model = o.get("model") or "dense"
         airy = model == "airy"
-        at = _spaced(line, BOCAGE_AIRY_STEP if airy else BOCAGE_STEP)
+        coppice = model == "coppice"
+        step = BOCAGE_AIRY_STEP if airy else (BOCAGE_COPPICE_STEP if coppice else BOCAGE_STEP)
+        at = _spaced(line, step)
         if len(at) < 2:
             at = line
         pick = np.random.default_rng([seed, 0xB0CA, i])
@@ -922,7 +1084,7 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
         tn = np.maximum(np.linalg.norm(tang, axis=1, keepdims=True), 1e-9)
         tang /= tn
         norm = np.column_stack([-tang[:, 1], tang[:, 0]])
-        jit = 0.45 if airy else 0.35
+        jit = 0.40 if airy else (0.22 if coppice else 0.35)
         jitter_pts = (
             at
             + norm * pick.uniform(-jit, jit, (len(at), 1))
@@ -932,13 +1094,19 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
         if airy:
             main_names = ("BaretreeB03", "BaretreeB02", "Silverbirch11", "BaretreeCreeper01")
             main_w = np.array([0.35, 0.25, 0.25, 0.15])
+        elif coppice:
+            main_names = ("SilverbirchWales08", "SilverbirchWales07", "Willow_04a", "Boxthorn01")
+            main_w = np.array([0.35, 0.30, 0.20, 0.15])
         else:
             main_names = ("Silverbirch04", "SilverbirchWales08", "Boxthorn01", "Boxthorn03")
             main_w = np.array([0.35, 0.25, 0.25, 0.15])
         s_along = np.concatenate([[0.0], np.cumsum(np.hypot(*np.diff(at, axis=0).T))])
         if airy:
-            wave = 6.2 + 1.1 * np.sin(s_along * 0.14 + pick.uniform(0, 2 * np.pi)) + pick.uniform(-0.7, 0.7, len(at))
-            sc_lo, sc_hi = 0.25, 0.85
+            wave = 5.6 + 1.0 * np.sin(s_along * 0.14 + pick.uniform(0, 2 * np.pi)) + pick.uniform(-0.6, 0.6, len(at))
+            sc_lo, sc_hi = 0.25, 0.80
+        elif coppice:
+            wave = 2.25 + 0.25 * np.sin(s_along * 0.22 + pick.uniform(0, 2 * np.pi)) + pick.uniform(-0.15, 0.15, len(at))
+            sc_lo, sc_hi = 0.55, 1.65
         else:
             wave = 2.6 + 0.55 * np.sin(s_along * 0.18 + pick.uniform(0, 2 * np.pi)) + pick.uniform(-0.3, 0.3, len(at))
             sc_lo, sc_hi = 0.55, 1.25
@@ -959,16 +1127,17 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
                     "scale": [sc, sc, sc], "matrix": None,
                 },
             })
-            add_base = (pick.random() < 0.45) if airy else (k % 2 == 0)
+            add_base = (pick.random() < 0.65) if airy else ((pick.random() < 0.75) if coppice else (k % 2 == 0))
             if add_base:
                 fname = "SilverbirchWales07" if pick.random() < 0.5 else "Willow_04a"
                 side = -1.0 if pick.random() < 0.5 else 1.0
-                filler_pts.append(jitter_pts[k] + norm[k] * side * float(pick.uniform(0.25, 0.55)))
+                off_lo, off_hi = (0.18, 0.40) if coppice else (0.25, 0.55)
+                filler_pts.append(jitter_pts[k] + norm[k] * side * float(pick.uniform(off_lo, off_hi)))
                 filler_names.append(fname)
         if filler_pts:
             fpts = np.asarray(filler_pts, float)
             fz = stand(fpts) - 0.15
-            flo, fhi = (0.65, 1.05) if airy else (0.85, 1.25)
+            flo, fhi = (0.70, 1.15) if airy else ((0.80, 1.25) if coppice else (0.85, 1.25))
             for k, ((e, n), zi, fname) in enumerate(zip(fpts, fz, filler_names)):
                 path, native_h, rad = BOCAGE_BUSHES[fname]
                 tpl = f"{PREFIX}bocage_{fname}"
@@ -993,7 +1162,15 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
         if len(line) < 2 or total_len < 0.2:
             continue
         model = o.get("model") or "alsace_fine"
+        density = o.get("color") or "medium"
+        dens_mult, lat_sigma, lat_max = {
+            "light": (0.40, 0.28, 0.65),
+            "medium": (1.00, 0.35, 0.85),
+            "dense": (1.80, 0.42, 1.00),
+            "heavy": (2.60, 0.48, 1.15),
+        }.get(density, (1.00, 0.35, 0.85))
         mat, stones_spec, step_m, per_step = GRAVEL_PRESETS.get(model, GRAVEL_PRESETS["alsace_fine"])
+        n_per_step = max(1, int(round(per_step * dens_mult)))
         at = _spaced(line, step_m)
         if len(at) < 2:
             at = line
@@ -1008,8 +1185,8 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
         stone_scales = {s[0]: s[2] for s in stones_spec}
         for p, tvec, nvec, dm in zip(at, tang, norm, d_along):
             taper = float(np.clip(min(dm, total_len - dm) / 1.5, 0.35, 1.0)) if total_len > 0.5 else 1.0
-            for _ in range(per_step):
-                lat = float(np.clip(pick.normal(0.0, 0.35 * taper), -0.85 * taper, 0.85 * taper))
+            for _ in range(n_per_step):
+                lat = float(np.clip(pick.normal(0.0, lat_sigma * taper), -lat_max * taper, lat_max * taper))
                 lon = float(pick.uniform(-0.22, 0.22))
                 pts_list.append(p + nvec * lat + tvec * lon)
                 sname = str(pick.choice(stone_names, p=stone_weights))
@@ -1052,7 +1229,7 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
             continue
         model = o.get("model") or "wood"
         pole_piece, wire_specs = POWER_LINE_MODELS.get(model, POWER_LINE_MODELS["wood"])
-        at = _poles(line, POWER_POLE_GAP)
+        at = line  # exact user-clicked pole positions (no auto-inserted intermediate poles)
         z = stand(at)
         tang = np.zeros_like(at)
         if len(at) == 2:
@@ -1099,6 +1276,42 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
             meshes[key] = (*_ribbon(local_wire, h=POWER_WIRE_H), "rally_wire")
             add(f"power_wire_{i}_{w}", f"power_wire_{i}_{w}", at[0, 0], at[0, 1], z[0], [0.0, 0.0, 0.0, 1.0])
 
+    for i, o in enumerate(objects):
+        if o["kind"] != "road_marking":
+            continue
+        line = np.asarray(o["line"], float)[:, :2]
+        if len(line) < 2:
+            continue
+        model = o.get("model") or "stop"
+        rm_mesh, rm_orig = _build_road_marking_mesh(
+            line, model, o.get("gap_m"), o.get("length_m"), o.get("side"), stand, ox, oy
+        )
+        if rm_mesh is None or rm_orig is None:
+            continue
+        if mat_bank is not None:
+            from .building_library import road_marking_materials
+
+            mat_bank.register_many(road_marking_materials())
+        key = f"{PREFIX}road_marking_{model}_{i}"
+        strips[key] = {
+            "on_road": True,
+            "on_surface": True,
+            **template(key, "acr-map-generator road marking", [], None, decor=True),
+        }
+        meshes[key] = rm_mesh
+        instances.append({
+            "id": f"rally_road_marking_{i}",
+            "template": key,
+            "kind": "basic",
+            "tag": None,
+            "transform": {
+                "position": rm_orig,
+                "rotation": [0.0, 0.0, 0.0, 1.0],
+                "scale": [1.0, 1.0, 1.0],
+                "matrix": None,
+            },
+        })
+
     if not instances:  # a crowd barrier too short for one piece
         return None, {}
     tpls = {**templates(used, people), **strips}
@@ -1115,7 +1328,7 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
             "file": "render/objects.glb",
             "materials": None,
             "prototypes": len(meshes),
-            "triangles": int(sum(len(m[2]) for m in meshes.values())),
+            "triangles": int(sum(_mesh_tri_count(m) for m in meshes.values())),
         },
         "templates": tpls,
         "instances": instances,
@@ -1292,7 +1505,12 @@ def placed(stage, objects) -> list[dict]:
         q = xy[i : i + n]
         i += n
         out.append(
-            {"kind": o.kind, "line": q, "color": o.color, "model": o.model}
+            (
+                {"kind": o.kind, "line": q, "color": o.color, "model": o.model}
+                | ({"gap_m": o.gap_m} if o.gap_m is not None else {})
+                | ({"length_m": o.length_m} if o.length_m is not None else {})
+                | ({"side": o.side} if o.side is not None else {})
+            )
             if o.line
             else {"kind": o.kind, "xy": tuple(q[0]), "heading": o.heading, "model": o.model, "color": o.color}
         )
@@ -1319,13 +1537,13 @@ def lonlat(stage, objects: list[dict]) -> list[dict]:
                 if o["kind"] in LINES
                 else {"kind": o["kind"], "at": q[0], "heading": round(o["heading"], 1) % 360}
             )
-            | {k: o[k] for k in ("model", "color", "group") if o.get(k)}
+            | {k: o[k] for k in ("model", "color", "gap_m", "length_m", "side", "group") if o.get(k) is not None}
         )
     return out
 
 
 def stage_objects(
-    stage, road, sec, ground, origin, mesh=None, drives=()
+    stage, road, sec, ground, origin, mesh=None, drives=(), mat_bank=None
 ) -> tuple[dict | None, dict, list[str], dict[str, list[dict]]]:
     """The IR's rally day of a stage being exported, with the tapes, barbed wire and safety netting along the road
     ([roadside] tape_line, barbed_wire, safety_net; they are there without [rally] too): (objects block, preview meshes,
@@ -1361,11 +1579,11 @@ def stage_objects(
         on = z if mesh is None else mesh.height(xy, z)
         return np.where(np.isnan(on), z, on)
 
-    obj, meshes = build(objs, track, origin, livery, winter, cfg.seed, roads, stand)
+    obj, meshes = build(objs, track, origin, livery, winter, cfg.seed, roads, stand, mat_bank=mat_bank)
     mine: dict[str, list[dict]] = {}
     if drives and cfg.enabled:
         lists, said = drive_lists(stage, own, track, sec, drives, ground)
-        obj, mine, more = drive_objects(obj, lists, origin, livery, winter, cfg.seed, roads, stand)
+        obj, mine, more = drive_objects(obj, lists, origin, livery, winter, cfg.seed, roads, stand, mat_bank=mat_bank)
         meshes |= more
         notes += said
     return obj, meshes, notes, mine
@@ -1442,7 +1660,7 @@ def drive_where(where: Where, drive) -> Where:
 
 def drive_objects(
     block: dict | None, lists: dict, origin, livery: str = "spain", winter: bool = False, seed: int = 1,
-    side_roads=(), stand=None,
+    side_roads=(), stand=None, mat_bank=None,
 ) -> tuple[dict | None, dict[str, list[dict]], dict]:  # fmt: skip
     """Each drive's own objects of a stage with variants, as placed: (the IR `objects` block with their templates
     added, {drive: its instances}, the preview meshes of the templates added). block: what every drive shares
@@ -1460,7 +1678,7 @@ def drive_objects(
     out = {**out, "templates": dict(out["templates"]), "render": dict(out["render"])}
     own, meshes = {}, {}
     for name, (objs, track) in lists.items():
-        b, m = build(objs, track, origin, livery, winter, seed, side_roads, stand)
+        b, m = build(objs, track, origin, livery, winter, seed, side_roads, stand, mat_bank=mat_bank)
         own[name] = [] if b is None else b["instances"]
         if name != "full":
             for i in own[name]:
@@ -1470,7 +1688,7 @@ def drive_objects(
                 out["templates"][k] = v
                 meshes[k] = m[k]
                 out["render"]["prototypes"] += 1
-                out["render"]["triangles"] += len(m[k][2])
+                out["render"]["triangles"] += _mesh_tri_count(m[k])
     out["rally"] = _tally(Counter(out["rally"]) + Counter(o["kind"] for o in lists["full"][0]))
     unique_ids(
         [*out["instances"], *(i for v in own.values() for i in v)]

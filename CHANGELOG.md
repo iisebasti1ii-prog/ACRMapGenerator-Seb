@@ -7,6 +7,44 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [0.13.0-normandie.2] - 2026-12-29
+
+Fork Normandie / bocage (100 % sans Unreal Editor) — bâtiments normands réalistes, végétation verticale dans les champs, sculpture terrain 3D + Blender, marquages routiers français, trottoirs T2/A2/CS2, gravillons physiques et interface en français.
+
+### Added
+
+- **Bâtiments normands réalistes — IGN BD TOPO + LiDAR HD + bibliothèque `.glb`/`.dds`** (`2 · Terrain`, `3 · Décors`, `[scenery]`):
+  - Récupération WFS IGN `BDTOPO_V3:batiment` (empreintes exactes, usage résidentiel/agricole/religieux/annexe, matériaux murs/toits) croisée avec la hauteur LiDAR HD classe 6 pour classifier automatiquement les étages (`RDC`, `RDC+1`, `RDC+2+`) et orienter les façades face à la route.
+  - Chargement de modèles Blender `.glb` avec cuisson automatique des textures PBR en `.dds` BC1/BC5 (`CustomMaterialBank` + `Visuals.CustomMaterials.cs` dans `acr-ref`) sans Unreal Editor, avec mode proche détaillé (`building_detail_m`) et volumes simplifiés à pignon (ou `_low.glb`) au loin (`far_buildings_m`), plus soubassements enterrés (`-2 m`) anti-décollement sur les pentes.
+  - Premiers modèles 3D HD normands intégrés dans la bibliothèque de démarrage : **Longère normande pierre & ardoise (RDC)** (lucarnes, marquise chêne clair, cheminées pierre, volets bleu normand) et **Maison normande crépi & pierre (RDC+1)** (tuiles plates, volets vert-sauge), en complément des modèles grange, hangar, colombages, bourg et église.
+  - Placement libre de bâtiments `.glb` remarquables (`3 · Décors → Bâtiments perso (.glb)`) avec masquage automatique des empreintes BD TOPO superposées et surcharges manuelles (`[scenery] building_overrides`).
+- **Végétation verticale dans les champs & prairies (`GroundCover` par parcelle IGN RPG / BD TOPO)** :
+  - Exploitation directe des tuiles `ground_classes` à l’étape `stage_ir` (sans relancer le LiDAR) pour habiller les parcelles de `4 m` à `60 m` du bord de route en 100 % HISM natif ACR non-RVT (compatible spéciales 15–20 km) : **prairies (`meadow`)** avec tapis larges (`WildGrass01Wide`, `GreengrassExtended01`) et fleurs des champs, **cultures vertes (`crop`)**, **céréales dorées / chaumes (`straw`)** (`Drygrass04/04a/06`, `WildGrass05`) et **friches / zones humides (`scrub`, `wetland`)**, avec exclusions automatiques (routes, chemins annexes, cours, sol nu, bâtiments, talus raides).
+- **Sculpture terrain 3D intégrée + aller-retour Blender (`.glb`)** (`2 · Terrain`, vue **3D**):
+  - Éditeur de sculpture 3D temps réel fluide (grille spatiale XZ + DDA + maillage local sous le curseur) : pinceaux **Relever**, **Creuser**, **Lisser**, **Aplanir** et **Niveau route** (alignement à la hauteur exacte du bord de route), rayon mini `0,5 m`, protection automatique de la chaussée et affichage relief argile Δz.
+  - Export/import `.glb` direct vers/depuis **Blender** (`Terrain_Sculpt` + guide route) sauvegardé en carte différentielle `.sculpt.npz`.
+- **Zones de surface manuelles & Parc d’assistance libre** (`2 · Terrain`):
+  - Zones de surface annexes (`[terrain_edits] surface_patches`) pour repeindre un bas-côté/cour en herbe, asphalte, gravier ou terre.
+  - Choix libre du parc d’assistance, de sa position et de son orientation directement sur la carte (`[service_park]` + `ServicePark.cs`).
+- **Lignes blanches éditables & marquages transversaux français** (`2 · Terrain`, `3 · Décors`):
+  - Lignes longitudinales (`gauche`, `centre`, `droite`) générées automatiquement puis éditables et découpables à la main sur la carte (`[road_lines].runs`), avec 4 styles français (`continue`, `T1`, `T2`, `T3`).
+  - Outil **Marquage au sol** (`road_marking`, utilisable aussi sur routes secondaires) : **STOP** (ligne de retour continue de `12 cm` collée à ras, `5 m` par défaut réglable `0–50 m`, bouton **Inverser côté**), **Cédez-le-passage** (ligne de retour à `25 cm` du dernier carré, inversable) et **Passage piéton** (espacement et longueur des bandes configurables), en peinture blanche mate légèrement usée plaquée au sol.
+- **Interface traduite en français (`fr`)** : 3e langue complète sélectionnable dans **Paramètres** (`gui/web/locales/fr/`).
+
+### Changed
+
+- **Trottoirs (`sidewalk`)** : profils français normalisés **T2** (`14 cm`) et **A2** (`6 cm`), option **caniveau CS2** avec décalage automatique, texture béton préfabriqué avec joints tous les `1 m`, plateau asphalte propre, et hauteur alignée au ras du sol (`+4 mm` sur `MeshGround`).
+- **Gravillons de corde (`gravel_cut`)** : sélecteur de quantité (`Léger`, `Moyen`, `Dense`, `Très dense`) et **physique réelle** appliquée aux triangles de route sous-jacents (`GravelCutFine` / `GravelCutHard` affectant adhérence, rugosité et FFB).
+- **Haies bocagères (`bocage_hedge`)** : ajout d’un 3e style intermédiaire **Cépée taillée (`coppice`)** entre *Buissons denses* et *Taillis haut*.
+- **Lignes électriques (`power_line`)** : placement exact aux poteaux cliqués (sans génération automatique de poteaux intermédiaires) et hauteur de rattachement des câbles ajustée sur la potence `9,5 m` (2 câbles sur la grande potence + 1 sur la petite).
+
+### Fixed
+
+- **Builder `acr-ref` (`builder/`)** :
+  - Support complet des matériaux PBR custom IR (`Visuals.CustomMaterials.cs`).
+  - Exemption de la peinture au sol `objects:custom:road_marking_paint` dans le contrôle `visuals road corridor` (`Visuals.cs`).
+  - Suppression de la bande sombre/flaques excessives sur l’accotement `road:verge_*` en conditions **piste mouillée** (`DropIn.cs` `EdgeMic` : `TrimPuddleMask*`, `Wet_Max` et `Wet_Porosity` à `0`).
+
 ## [0.13.0-normandie.1] - 2026-12-27
 
 Fork Normandie / bocage (100 % sans Unreal Editor et sans modification de `builder/`).

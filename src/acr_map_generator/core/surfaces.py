@@ -89,6 +89,10 @@ OTHER_MESH_MATERIALS = {
     "verge_edge": ("VergeEdge", "PM_SurfaceGravelHard"),
     # the painted lines on a tarmac road ([road_lines]: export/road_lines.py), drawn as paint (ground_look_RoadLine)
     "road_line": ("RoadLine", "PM_SurfaceTarmacSmooth"),
+    # dirty gravel apex cuts ([rally] gravel_cut): visually seamless tarmac under 3D gravel pebbles (paint_codes),
+    # physically gravel (grip drop, roughness, FFB, gravel audio & particles; valid track)
+    "gravel_cut_hard": ("GravelCutHard", "PM_SurfaceGravelHard"),
+    "gravel_cut_fine": ("GravelCutFine", "PM_SurfaceGravelFine"),
 }
 
 
