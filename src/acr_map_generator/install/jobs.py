@@ -429,6 +429,7 @@ def project_items(stages: list[tuple[str, Path, str]], options: dict, work: Path
             marshals=stage_spec.marshals(st),
             crowd=stage_spec.crowd(st),
             art=menu_pictures.for_stage(st),
+            service_park=stage_spec.service_park(st),
         )
         items.append(Item(sid, ir, acr, args, write_credits(sid, acr, work), {"kind": "project", "stage": sid}))
     return items
@@ -444,6 +445,7 @@ def spec_command_args(
     marshals: bool,
     art: tuple[Path | None, dict],
     crowd: str | None = None,
+    service_park: str | None = None,
 ) -> Callable[[Path], list[str]]:
     def args(out_dir: Path) -> list[str]:
         sky = stage_spec.stage_sky(ir, options.get("country"))
@@ -459,6 +461,7 @@ def spec_command_args(
             marshals=marshals,
             crowd=crowd,
             art=art,
+            service_park=service_park,
         )
 
     return args

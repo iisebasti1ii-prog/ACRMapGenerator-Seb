@@ -37,6 +37,7 @@ from ..core.stage import Stage, pointcloud_cache
 from .pointcloud import MARGIN, PAD
 
 MIN_DENSITY = 4.0  # points/m²: thinner point clouds see too few returns in a crown to tell trees apart
+BDTOPO_SCHEMA = 3  # bump to invalidate pre-BD-TOPO scenery caches so BD TOPO footprints are fetched & sampled
 # (the default: a provider may state its own, SourceInfo.min_density, as Estonia's 3.0 does; see min_density)
 
 
@@ -139,6 +140,7 @@ ROCK_MIN_AREA = 4.0  # m²
 FAR_SAMPLE = 0.2
 GRASS_STEP = 1.0  # m between grass samples (a lattice, jittered): the densest; export/scenery.py keeps fewer
 SHRUB_STEP = 2.5
+HEDGE_STEP = 2.5  # m between organic bocage hedge bush samples along a landuse Haie polygon
 STONE_STEP = 2.5
 VERGE_GRASS_M = 4.0  # m beyond the road's edge: grass on any open ground (short grass is mostly classed as ground);
 # out to cover_band_m where the land cover's open_grass_codes say so (forest, orchards, scrub: not fields or towns),
@@ -508,14 +510,168 @@ class _LandCover:
         return kinds
 
 
-def _detect_near(keys, accs: dict, res: float, check: dict, lcv: _LandCover, out_dir: Path) -> dict:
+_VEG_CODES = {"broadleaf": 1, "conifer": 2, "mixed": 3, "orchard": 4}
+_VEG_NAMES = {1: "broadleaf", 2: "conifer", 4: "orchard"}
+
+
+def _geom_bounds(geom: dict) -> tuple[float, float, float, float]:
+    def points(c):
+        if isinstance(c[0], (int, float)):
+            yield c
+        else:
+            for x in c:
+                yield from points(x)
+
+    xy = np.array([p[:2] for p in points(geom["coordinates"])], dtype=float)
+    return float(xy[:, 0].min()), float(xy[:, 1].min()), float(xy[:, 0].max()), float(xy[:, 1].max())
+
+
+class _LandUseVeg:
+    """Vegetation polygons from the fetched landuse layer (e.g. IGN BD TOPO zone_de_vegetation / Haie) when the
+    provider exposes tree_kind() / is_hedge(): gives each tree its kind (when no landcover provider covers the stage)
+    and identifies Haie polygons for oriented bocage hedges."""
+
+    def __init__(self, area):
+        from rasterio.features import is_valid_geom
+
+        from .landuse import load_features
+
+        self.provider_id: str | None = None
+        self.shapes: list[tuple[dict, tuple[float, float, float, float], int, int, bool]] = []
+        source = manifest.layer_path(area, "landuse")
+        if source is None or not source.exists():
+            return
+        try:
+            provider = registry.select("landuse", area)
+        except LookupError:
+            return
+        tree_kind = getattr(provider, "tree_kind", None)
+        is_hedge = getattr(provider, "is_hedge", None)
+        if not callable(tree_kind) and not callable(is_hedge):
+            return
+        shapes = []
+        for f in load_features(source):
+            geom = f.get("geometry") or {}
+            if "Polygon" not in geom.get("type", ""):
+                continue
+            kind = tree_kind(f) if callable(tree_kind) else None
+            hedge = bool(is_hedge(f)) if callable(is_hedge) else False
+            if kind is None and not hedge:
+                continue
+            if not is_valid_geom(geom):
+                continue
+            shapes.append((geom, _geom_bounds(geom), provider.level(f), _VEG_CODES.get(kind, 0), hedge))
+        if shapes:
+            shapes.sort(key=lambda s: s[2])
+            self.shapes = shapes
+            self.provider_id = provider.info.id
+
+    @property
+    def active(self) -> bool:
+        return bool(self.shapes)
+
+    def tile_grids(self, x0: float, y1: float, n: int, res: float) -> tuple[np.ndarray, np.ndarray]:
+        """(veg uint8, haie bool) rasterized on the (n, n) canvas starting at (x0, y1) with cell size res."""
+        from rasterio.features import rasterize
+        from rasterio.transform import from_origin
+        from scipy import ndimage as ndi
+
+        veg = np.zeros((n, n), np.uint8)
+        haie = np.zeros((n, n), bool)
+        if not self.shapes:
+            return veg, haie
+        box = (x0, y1 - n * res, x0 + n * res, y1)
+        here = [s for s in self.shapes if s[1][0] < box[2] and s[1][2] > box[0] and s[1][1] < box[3] and s[1][3] > box[1]]
+        if not here:
+            return veg, haie
+        grid = {"out_shape": (n, n), "transform": from_origin(x0, y1, res, res), "dtype": "uint8"}
+        for level in sorted({s[2] for s in here}):
+            for code in (1, 2, 3, 4):
+                geoms = [s[0] for s in here if s[2] == level and s[3] == code]
+                if geoms:
+                    veg[rasterize(geoms, **grid) > 0] = code
+        h_geoms = [s[0] for s in here if s[4]]
+        if h_geoms:
+            haie = rasterize(h_geoms, **grid) > 0
+            # tall hedgerow crowns can lean 1-1.5 m outside a narrow Haie polygon: dilate broadleaf into unmapped cells
+            dil = ndi.binary_dilation(haie, iterations=max(1, int(round(1.5 / res))))
+            veg[(veg == 0) & dil] = 1
+        return veg, haie
+
+    @staticmethod
+    def kinds_on(veg: np.ndarray, x0: float, y1: float, res: float):
+        """(row, col) -> tree kind from the rasterized landuse vegetation grid, or None."""
+
+        def kinds(r_: int, c_: int, veg=veg, x0=x0, y1=y1, res=res):
+            v = int(veg[min(r_, veg.shape[0] - 1), min(c_, veg.shape[1] - 1)])
+            if v == 0:
+                return None
+            if v == 3:  # mixed forest: deterministic 70 % broadleaf / 30 % conifer by world position
+                x, y = x0 + (c_ + 0.5) * res, y1 - (r_ + 0.5) * res
+                return "conifer" if float(_hash01(np.array([[x, y]]))[0]) < 0.30 else "broadleaf"
+            return _VEG_NAMES.get(v)
+
+        return kinds
+
+
+def _sample_hedges(haie_mask: np.ndarray, masks: dict, a: _Acc, pad: int, res: float) -> list[list[float]]:
+    """Oriented bocage hedge samples [x, y, ground, chm, angle_rad] along BD TOPO Haie polygons where LiDAR confirms
+    vegetation (>= SHRUB_MIN_H), spaced ~HEDGE_STEP m along the polygon's ridge."""
+    from scipy import ndimage as ndi
+
+    core = (slice(pad, pad + a.n), slice(pad, pad + a.n))
+    hveg = haie_mask & masks["seen"] & ~masks["building"] & (masks["tree"] | masks["shrub"])
+    if not hveg[core].any():
+        return []
+    smooth = ndi.gaussian_filter(haie_mask.astype(np.float32), sigma=2.0 / res)
+    gy, gx = np.gradient(smooth)  # row grows southwards, so world (E, N) gradient is (gx, -gy)
+    s2 = 3.0 / res
+    jxx = ndi.gaussian_filter(gx * gx, s2)
+    jyy = ndi.gaussian_filter(gy * gy, s2)
+    jxy = ndi.gaussian_filter(gx * (-gy), s2)
+    ang = (0.5 * np.arctan2(2.0 * jxy, jxx - jyy) + np.pi / 2.0) % np.pi
+    dt = ndi.distance_transform_edt(haie_mask)
+    w_ridge = max(3, int(round(6.0 / res)) | 1)
+    ridge = hveg & ((dt >= 0.65 * ndi.maximum_filter(dt, size=w_ridge)) | (dt <= 1.5 / res))
+    rr, cc = np.nonzero(ridge[core])
+    if not len(rr):
+        return []
+    rr, cc = rr + pad, cc + pad
+    order = np.lexsort((cc, rr, -dt[rr, cc]))
+    step_sq = (HEDGE_STEP / res) ** 2
+    kept_r: list[int] = []
+    kept_c: list[int] = []
+    out: list[list[float]] = []
+    for idx in order:
+        r, c = int(rr[idx]), int(cc[idx])
+        if any((r - kr) ** 2 + (c - kc) ** 2 < step_sq for kr, kc in zip(kept_r, kept_c)):
+            continue
+        kept_r.append(r)
+        kept_c.append(c)
+        x = a.x0 - PAD + (c + 0.5) * res
+        y = a.y1 + PAD - (r + 0.5) * res
+        out.append(
+            [
+                round(float(x), 2),
+                round(float(y), 2),
+                round(float(masks["ground"][r, c]), 2),
+                round(float(masks["chm"][r, c]), 2),
+                round(float(ang[r, c]), 4),
+            ]
+        )
+    return out
+
+
+def _detect_near(
+    keys, accs: dict, res: float, check: dict, lcv: _LandCover, out_dir: Path, luveg: _LandUseVeg | None = None
+) -> dict:
     """The trees, buildings and ground cover samples found on the near tiles (their own on each tile, not its pad),
     the bare rock written per tile (rock_*.npz) and the area of each kind of ground seen."""
     lc = lcv.lc
     pad = int(round(PAD / res))
     trees, buildings = [], []
     stats = {"tree_m2": 0.0, "building_m2": 0.0, "grass_m2": 0.0, "shrub_m2": 0.0, "rock_m2": 0.0, "seen_m2": 0.0}
-    cover = {"grass": [], "shrub": [], "stone": [], "verge": []}  # [x, y, ground, height]
+    cover = {"grass": [], "shrub": [], "stone": [], "verge": [], "hedge": []}  # [x, y, ground, height(, angle)]
     verge_far = []  # per verge sample: open ground the land cover lets be grass out to cover_band_m (else VERGE_GRASS_M)
     for key in keys:
         a = accs[key]
@@ -532,6 +688,11 @@ def _detect_near(keys, accs: dict, res: float, check: dict, lcv: _LandCover, out
             kinds = lcv.kinds_on(codes)
         if grass_lc is not None and grass_lc.shape != top.shape:
             grass_lc = rock_lc = open_lc = None
+        haie_mask = None
+        if luveg is not None and luveg.active:
+            veg, haie_mask = luveg.tile_grids(a.x0 - PAD, a.y1 + PAD, top.shape[0], res)
+            if kinds is None and veg.any():
+                kinds = luveg.kinds_on(veg, a.x0 - PAD, a.y1 + PAD, res)
         found, masks = detect_tile(top, gsum, cnt, res, kinds, grass_lc, rock_lc)
         core = (slice(pad, pad + a.n), slice(pad, pad + a.n))
         for k in ("tree", "building", "grass", "shrub", "rock", "seen"):
@@ -539,6 +700,8 @@ def _detect_near(keys, accs: dict, res: float, check: dict, lcv: _LandCover, out
         if masks["rock"][core].any():
             np.savez_compressed(out_dir / f"rock_{key[0]}_{key[1]}.npz", mask=masks["rock"][core], x0=a.x0, y1=a.y1,
                                 res=res)  # fmt: skip
+        if haie_mask is not None and haie_mask.any():
+            cover["hedge"] += _sample_hedges(haie_mask, masks, a, pad, res)
         rng = np.random.default_rng(key[0] * 100003 + key[1])
         for kind, step, mask in (("grass", GRASS_STEP, "grass"), ("shrub", SHRUB_STEP, "shrub"),
                                  ("stone", STONE_STEP, "rock"), ("verge", GRASS_STEP, "open")):  # fmt: skip
@@ -567,7 +730,8 @@ def _detect_near(keys, accs: dict, res: float, check: dict, lcv: _LandCover, out
             for r_, c_, h, cr, kind, gz in found["trees"]:
                 if pad <= r_ < pad + a.n and pad <= c_ < pad + a.n:  # its top in this tile (not the pad)
                     x, y = en(r_, c_)
-                    trees.append([float(x), float(y), gz, h, cr, kind])
+                    mapped = bool(kinds is not None and kinds(r_, c_) is not None)
+                    trees.append([float(x), float(y), gz, h, cr, kind, mapped])
         if check["points"]:
             for (rr, cc), h, gz in found["buildings"]:
                 rm, cm = rr.mean(), cc.mean()
@@ -582,7 +746,7 @@ def _detect_near(keys, accs: dict, res: float, check: dict, lcv: _LandCover, out
     return {"trees": trees, "buildings": buildings, "stats": stats, "cover": cover, "verge_far": verge_far}
 
 
-def _detect_far(accs: dict, far_accs: dict, lcv: _LandCover) -> list[list]:
+def _detect_far(accs: dict, far_accs: dict, lcv: _LandCover, luveg: _LandUseVeg | None = None) -> list[list]:
     """The far trees: on the tiles beyond the near ones, found as there on the coarser grid (their tops in the tile)."""
     trees = []
     fpad = int(round(PAD / FAR_RES))
@@ -590,16 +754,338 @@ def _detect_far(accs: dict, far_accs: dict, lcv: _LandCover) -> list[list]:
         a = far_accs[key]
         if not (a.cnt[0] > 0).any():
             continue
-        found, masks = detect_tile(*_canvas(far_accs, *key, fpad), FAR_RES, lcv.kinds_on(lcv.codes(a)))
+        top, gsum, cnt = _canvas(far_accs, *key, fpad)
+        kinds = lcv.kinds_on(lcv.codes(a))
+        if kinds is None and luveg is not None and luveg.active:
+            veg, _ = luveg.tile_grids(a.x0 - PAD, a.y1 + PAD, top.shape[0], FAR_RES)
+            if veg.any():
+                kinds = luveg.kinds_on(veg, a.x0 - PAD, a.y1 + PAD, FAR_RES)
+        found, masks = detect_tile(top, gsum, cnt, FAR_RES, kinds)
         for r_, c_, h, cr, kind, gz in found["trees"]:
             if fpad <= r_ < fpad + a.n and fpad <= c_ < fpad + a.n:
-                trees.append([a.x0 - PAD + (c_ + 0.5) * FAR_RES, a.y1 + PAD - (r_ + 0.5) * FAR_RES, gz, h, cr, kind])
+                mapped = bool(kinds is not None and kinds(r_, c_) is not None)
+                trees.append(
+                    [a.x0 - PAD + (c_ + 0.5) * FAR_RES, a.y1 + PAD - (r_ + 0.5) * FAR_RES, gz, h, cr, kind, mapped]
+                )
     return trees
 
 
-def _within_reach(edge: EdgeDistance, trees: list, buildings: list, max_m: float, far_m: float):
-    """The trees (out to far_trees_m) and buildings within reach of the road's edge, with how far from it, how far
-    along and on which side."""
+def points_in_ring(x: np.ndarray, y: np.ndarray, ring: np.ndarray) -> np.ndarray:
+    """Vectorized ray-casting test: True where (x, y) lies inside closed polygon `ring` ((n, 2))."""
+    rx, ry = ring[:, 0], ring[:, 1]
+    x1, y1 = rx[:-1], ry[:-1]
+    x2, y2 = rx[1:], ry[1:]
+    px, py = x[:, None], y[:, None]
+    cond = (y1 > py) != (y2 > py)
+    dy = np.where(y2 != y1, y2 - y1, 1e-12)
+    x_int = x1 + (py - y1) * (x2 - x1) / dy
+    crossings = cond & (px < x_int)
+    return (crossings.sum(axis=1) & 1).astype(bool)
+
+
+def classify_floors(
+    eave_h: float | None,
+    ridge_h: float | None,
+    bdtopo_floors: int | None = None,
+    bdtopo_height: float | None = None,
+    usage: str = "residential",
+) -> int:
+    """Classify building storey count (1 = RDC, 2 = RDC+1, 3 = RDC+2+) from LiDAR HD eave height, cross-checked with
+    BD TOPO attributes."""
+    if eave_h is not None and np.isfinite(eave_h):
+        if usage in ("agricultural", "industrial", "outbuilding"):
+            return 1 if eave_h < 6.5 else 2
+        if eave_h < 4.2:
+            return 1
+        if eave_h < 7.0:
+            return 2
+        return 3
+    if bdtopo_floors is not None and bdtopo_floors > 0:
+        return max(1, min(3, int(bdtopo_floors)))
+    if bdtopo_height is not None and bdtopo_height > 0:
+        if usage in ("agricultural", "industrial", "outbuilding"):
+            return 1 if bdtopo_height < 7.0 else 2
+        if bdtopo_height < 4.5:
+            return 1
+        if bdtopo_height < 7.5:
+            return 2
+        return 3
+    if ridge_h is not None and np.isfinite(ridge_h):
+        if ridge_h < 5.5:
+            return 1
+        if ridge_h < 8.5:
+            return 2
+        return 3
+    return 1
+
+
+def obb_from_ring(ring: np.ndarray) -> tuple[np.ndarray, float, float, float, float]:
+    """Exact minimum-area oriented bounding box of a 2D polygon ring: (centre, length, width, angle, fill), with
+    length >= width and angle in [0, pi)."""
+    pts = ring[:-1] if len(ring) > 1 and np.allclose(ring[0], ring[-1]) else ring
+    if len(pts) < 3:
+        c = pts.mean(axis=0)
+        return c, 2.0, 2.0, 0.0, 1.0
+    x, y = pts[:, 0], pts[:, 1]
+    poly_area = float(0.5 * abs(np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+    edges = np.roll(pts, -1, axis=0) - pts
+    lens = np.hypot(edges[:, 0], edges[:, 1])
+    valid = lens > 1e-6
+    angles = np.arctan2(edges[valid, 1], edges[valid, 0]) % np.pi if valid.any() else np.array([0.0])
+    # deduplicate nearly-identical edge angles
+    angles = np.unique(np.round(angles, 4))
+    best_area = np.inf
+    best = (pts.mean(axis=0), 2.0, 2.0, 0.0)
+    for a in angles:
+        ca, sa = np.cos(a), np.sin(a)
+        u = pts[:, 0] * ca + pts[:, 1] * sa
+        v = -pts[:, 0] * sa + pts[:, 1] * ca
+        umin, umax = float(u.min()), float(u.max())
+        vmin, vmax = float(v.min()), float(v.max())
+        du, dv = max(umax - umin, 0.5), max(vmax - vmin, 0.5)
+        area = du * dv
+        if area < best_area:
+            best_area = area
+            uc, vc = 0.5 * (umin + umax), 0.5 * (vmin + vmax)
+            cx = uc * ca - vc * sa
+            cy = uc * sa + vc * ca
+            if dv > du:
+                best = (np.array([cx, cy]), dv, du, float((a + np.pi / 2) % np.pi))
+            else:
+                best = (np.array([cx, cy]), du, dv, float(a % np.pi))
+    c, L, W, ang = best
+    fill = min(1.0, poly_area / max(L * W, 1e-6))
+    return c, float(L), float(W), float(ang), float(fill)
+
+
+def bdtopo_rectangles(ring: np.ndarray) -> list[tuple[np.ndarray, float, float, float]]:
+    """Decompose a BD TOPO building polygon into 1 oriented rectangle (or 2-3 clean wings only for strongly L/U-shaped
+    footprints with fill < 0.62 and size >= 10 x 7 m)."""
+    c, L, W, ang, fill = obb_from_ring(ring)
+    if fill >= 0.62 or L < 10.0 or W < 7.0:
+        return [(c, L, W, ang)]
+    step = 0.5
+    xmin, ymin = ring.min(axis=0)
+    xmax, ymax = ring.max(axis=0)
+    xs = np.arange(xmin + step / 2, xmax, step)
+    ys = np.arange(ymin + step / 2, ymax, step)
+    if not len(xs) or not len(ys) or len(xs) * len(ys) > 80_000:
+        return [(c, L, W, ang)]
+    gx, gy = np.meshgrid(xs, ys)
+    gx, gy = gx.ravel(), gy.ravel()
+    inside = points_in_ring(gx, gy, ring)
+    if inside.sum() < 16:
+        return [(c, L, W, ang)]
+    wings = rectangles(np.column_stack([gx[inside], gy[inside]]), step, depth=2)
+    return wings if wings else [(c, L, W, ang)]
+
+
+def _front_side(c: np.ndarray, width: float, angle: float, edge: EdgeDistance) -> int:
+    """Return +1 if the +v side (-sin(angle), cos(angle)) faces closer to the road, else -1."""
+    v = np.array([-np.sin(angle), np.cos(angle)])
+    p_pos = c + v * (width * 0.5)
+    p_neg = c - v * (width * 0.5)
+    d = edge(np.vstack([p_pos, p_neg]))
+    return 1 if float(d[0]) <= float(d[1]) else -1
+
+
+class _BdTopoSampler:
+    """Streams LiDAR HD class-6 (building) and class-2 (ground) points into IGN BD TOPO building polygons."""
+
+    def __init__(self, polys: list[dict], line: np.ndarray, reach: float):
+        from scipy.spatial import cKDTree
+
+        self.items: list[dict] = []
+        if not polys or len(line) < 2:
+            return
+        tree = cKDTree(line)
+        for p in polys:
+            ring = np.asarray(p["ring"], dtype=float)
+            cx, cy = float(ring[:, 0].mean()), float(ring[:, 1].mean())
+            dist, _ = tree.query([cx, cy])
+            x0, y0 = float(ring[:, 0].min()), float(ring[:, 1].min())
+            x1, y1 = float(ring[:, 0].max()), float(ring[:, 1].max())
+            rad = 0.5 * float(np.hypot(x1 - x0, y1 - y0))
+            if dist - rad > reach + 25.0:
+                continue
+            self.items.append(
+                {
+                    **p,
+                    "ring": ring,
+                    "bbox": (x0, y0, x1, y1),
+                    "z_bld": [],
+                    "z_gnd": [],
+                }
+            )
+
+    @property
+    def active(self) -> bool:
+        return bool(self.items)
+
+    def add(self, x: np.ndarray, y: np.ndarray, z: np.ndarray, c: np.ndarray) -> None:
+        if not self.items or not len(x):
+            return
+        px0, px1 = float(x.min()), float(x.max())
+        py0, py1 = float(y.min()), float(y.max())
+        bld_mask = c == BUILDING_CLASS
+        gnd_mask = _of(c, GROUND_CLASSES)
+        bx, by, bz = x[bld_mask], y[bld_mask], z[bld_mask]
+        gx, gy, gz = x[gnd_mask], y[gnd_mask], z[gnd_mask]
+        has_b, has_g = bool(len(bx)), bool(len(gx))
+        for item in self.items:
+            x0, y0, x1, y1 = item["bbox"]
+            if x1 + 3.0 < px0 or x0 - 3.0 > px1 or y1 + 3.0 < py0 or y0 - 3.0 > py1:
+                continue
+            if has_b and len(item["z_bld"]) < 4000:
+                sel = (bx >= x0) & (bx <= x1) & (by >= y0) & (by <= y1)
+                if sel.any():
+                    sx, sy, sz = bx[sel], by[sel], bz[sel]
+                    inside = points_in_ring(sx, sy, item["ring"])
+                    if inside.any():
+                        take = sz[inside]
+                        room = 4000 - len(item["z_bld"])
+                        if len(take) > room:
+                            step = max(1, len(take) // room)
+                            take = take[::step][:room]
+                        item["z_bld"].extend(take.astype(float).tolist())
+            if has_g and len(item["z_gnd"]) < 1000:
+                sel = (gx >= x0 - 2.5) & (gx <= x1 + 2.5) & (gy >= y0 - 2.5) & (gy <= y1 + 2.5)
+                if sel.any():
+                    take = gz[sel]
+                    room = 1000 - len(item["z_gnd"])
+                    if len(take) > room:
+                        step = max(1, len(take) // room)
+                        take = take[::step][:room]
+                    item["z_gnd"].extend(take.astype(float).tolist())
+
+    def finalize(self, edge: EdgeDistance, dtm=None) -> list[dict]:
+        """Produce enriched building records (with LiDAR eave/ridge/mean heights, floors, usage, orientation)."""
+        defaults = {
+            "residential": (3.4, 5.8),
+            "agricultural": (4.2, 6.2),
+            "religious": (7.5, 12.0),
+            "industrial": (5.0, 6.8),
+            "outbuilding": (2.6, 3.8),
+        }
+        out: list[dict] = []
+        for item in self.items:
+            ring = item["ring"]
+            cx, cy = float(ring[:, 0].mean()), float(ring[:, 1].mean())
+            if item["z_gnd"]:
+                ground = float(np.median(item["z_gnd"]))
+            elif dtm is not None:
+                val = float(dtm.sample(np.array([cx]), np.array([cy]))[0])
+                ground = val if np.isfinite(val) else 0.0
+            else:
+                ground = 0.0
+            eave_h = ridge_h = mean_h = None
+            if len(item["z_bld"]) >= 3:
+                dz = np.asarray(item["z_bld"], dtype=float) - ground
+                dz = dz[(dz >= 1.5) & (dz <= 60.0)]
+                if len(dz) >= 3:
+                    eave_h = float(np.clip(np.percentile(dz, 22), 2.2, 40.0))
+                    ridge_h = float(max(eave_h + 0.5, np.clip(np.percentile(dz, 94), 2.6, 45.0)))
+                    mean_h = float(np.clip(dz.mean(), 2.2, 42.0))
+            usage = item["usage"]
+            h_bd = item.get("bdtopo_height")
+            fl_bd = item.get("bdtopo_floors")
+            floors = classify_floors(eave_h, ridge_h, fl_bd, h_bd, usage=usage)
+            if eave_h is None or ridge_h is None:
+                if h_bd is not None and h_bd >= 2.0:
+                    ridge_h = float(h_bd)
+                    eave_h = float(max(2.2, h_bd * 0.78))
+                    mean_h = float(h_bd * 0.88)
+                else:
+                    eave_h, ridge_h = defaults.get(usage, (3.4, 5.8))
+                    if fl_bd and fl_bd >= 2 and usage == "residential":
+                        eave_h = 2.8 * fl_bd
+                        ridge_h = eave_h + 2.4
+                    mean_h = 0.5 * (eave_h + ridge_h)
+            rects = bdtopo_rectangles(ring)
+            for idx, (c, length, width, ang) in enumerate(rects):
+                fs = _front_side(c, width, ang, edge)
+                out.append(
+                    {
+                        "x": round(float(c[0]), 2),
+                        "y": round(float(c[1]), 2),
+                        "length": round(float(length), 2),
+                        "width": round(float(width), 2),
+                        "angle": round(float(ang), 5),
+                        "front_side": fs,
+                        "height": round(float(ridge_h), 2),
+                        "eave_h": round(float(eave_h), 2),
+                        "ridge_h": round(float(ridge_h), 2),
+                        "mean_h": round(float(mean_h), 2),
+                        "floors": int(floors),
+                        "ground": round(float(ground), 2),
+                        "area_m2": round(float(length * width), 1),
+                        "usage": usage,
+                        "remarkable": bool(item.get("remarkable")),
+                        "nature": item.get("nature") or "",
+                        "wall_mat": item.get("wall_mat") or "",
+                        "roof_mat": item.get("roof_mat") or "",
+                        "source": "bdtopo",
+                        "bdtopo_id": f"{item['id']}#{idx}" if idx else item["id"],
+                    }
+                )
+        return out
+
+    def covers_point(self, x: float, y: float, margin: float = 2.0) -> bool:
+        for item in self.items:
+            x0, y0, x1, y1 = item["bbox"]
+            if x0 - margin <= x <= x1 + margin and y0 - margin <= y <= y1 + margin:
+                if points_in_ring(np.array([x]), np.array([y]), item["ring"])[0]:
+                    return True
+                # also reject LiDAR fragments sitting right on the wall/eave edge
+                d = np.hypot(item["ring"][:, 0] - x, item["ring"][:, 1] - y).min()
+                if d <= margin:
+                    return True
+        return False
+
+
+def _enrich_lidar_buildings(blds: list[dict], edge: EdgeDistance, sampler: _BdTopoSampler | None = None) -> list[dict]:
+    """Attach normalized eave/ridge/floors/usage/front_side to LiDAR-only buildings and drop any already covered by
+    BD TOPO."""
+    out: list[dict] = []
+    for b in blds:
+        if sampler is not None and sampler.active and sampler.covers_point(b["x"], b["y"]):
+            continue
+        h = float(b["height"])
+        eave_h = round(max(2.2, h * 0.78), 2)
+        area = float(b.get("area_m2") or b["length"] * b["width"])
+        usage = "outbuilding" if area < 28.0 and h < 4.5 else "residential"
+        floors = classify_floors(eave_h, h, usage=usage)
+        fs = _front_side(np.array([b["x"], b["y"]]), b["width"], b["angle"], edge)
+        out.append(
+            {
+                **b,
+                "front_side": fs,
+                "eave_h": eave_h,
+                "ridge_h": round(h, 2),
+                "mean_h": round(0.88 * h, 2),
+                "floors": floors,
+                "usage": usage,
+                "remarkable": False,
+                "nature": "",
+                "wall_mat": "",
+                "roof_mat": "",
+                "source": "lidar",
+                "bdtopo_id": "",
+            }
+        )
+    return out
+
+
+def _within_reach(
+    edge: EdgeDistance,
+    trees: list,
+    buildings: list,
+    max_m: float,
+    far_m: float,
+    bld_max_m: float | None = None,
+):
+    """The trees (out to far_trees_m) and buildings (out to bld_max_m) within reach of the road's edge, with how far
+    from it, how far along and on which side."""
     out_trees = []
     if trees:
         d, m, side = edge(np.array([t[:2] for t in trees]), with_along=True, with_side=True)
@@ -607,13 +1093,15 @@ def _within_reach(edge: EdgeDistance, trees: list, buildings: list, max_m: float
             if dd - t[4] <= max(max_m, far_m) + MARGIN:
                 out_trees.append({"x": round(t[0], 2), "y": round(t[1], 2), "ground": round(t[2], 2),
                                   "height": round(t[3], 2), "crown_r": round(t[4], 2), "kind": t[5],
+                                  **({"mapped": True} if len(t) > 6 and t[6] else {}),
                                   "edge_m": round(float(dd), 2), "along_m": round(float(mm), 1),
                                   "side": "left" if sd > 0 else "right"})  # fmt: skip
     out_bld = []
+    b_lim = max_m if bld_max_m is None else max(max_m, bld_max_m)
     if buildings:
         d, m, side = edge(np.array([[b["x"], b["y"]] for b in buildings]), with_along=True, with_side=True)
         for b, dd, mm, sd in zip(buildings, d, m, side):
-            if dd - max(b["length"], b["width"]) / 2 <= max_m + MARGIN:
+            if dd - max(b["length"], b["width"]) / 2 <= b_lim + MARGIN:
                 out_bld.append({**b, "edge_m": round(float(dd), 2), "along_m": round(float(mm), 1),
                                 "side": "left" if sd > 0 else "right"})  # fmt: skip
     return out_trees, out_bld
@@ -621,12 +1109,13 @@ def _within_reach(edge: EdgeDistance, trees: list, buildings: list, max_m: float
 
 def _cover_within_reach(stage: Stage, edge: EdgeDistance, cover: dict, verge_far: list) -> dict:
     """The ground cover samples within their band of the road's edge: the grass out to cover_band_m (a share of it
-    out to max_distance_m), the shrubs to max_distance_m; the verge's open ground is grass too, but not where a side
-    road leaves (a track, a drive)."""
+    out to max_distance_m), the shrubs and hedges to max_distance_m; the verge's open ground is grass too, but not where
+    a side road leaves (a track, a drive)."""
     cfg = stage.config.scenery
     out_cover = {}
     for kind, pts in cover.items():
-        band = {"shrub": cfg.max_distance_m + MARGIN, "verge": VERGE_GRASS_M}.get(kind, cfg.cover_band_m)
+        band = {"shrub": cfg.max_distance_m + MARGIN, "hedge": cfg.max_distance_m + MARGIN,
+                "verge": VERGE_GRASS_M}.get(kind, cfg.cover_band_m)  # fmt: skip
         if not pts:
             out_cover[kind] = []
             continue
@@ -682,9 +1171,17 @@ def build_scenery(stage: Stage) -> Path:
     # the far trees ([scenery] far_trees_m): every tile out to them gathered at FAR_RES as well, the trees found on the
     # tiles beyond the near ones (the near ones' own trees past max_distance_m are kept as they are found)
     far_m = cfg.far_m
+    bld_reach = getattr(cfg, "bld_reach_m", cfg.max_distance_m)
     far_band = hw_max + far_m + MARGIN + PAD
+    bld_band = hw_max + bld_reach + MARGIN + PAD if bld_reach else 0.0
     far_accs = {k: _Acc(*k, FAR_RES) for k in route_tiles(line, far_band, TILE)} if far_m else {}
-    band = max(band, far_band) if far_m else band  # read this far
+    band = max(band, far_band if far_m else 0.0, bld_band)  # read this far
+    bdtopo_polys = []
+    if getattr(cfg, "buildings", False):
+        from ..sources.buildings import fetch_buildings
+
+        bdtopo_polys = fetch_buildings(area, line, hw_max + bld_reach + MARGIN, out_dir)
+    bd_sampler = _BdTopoSampler(bdtopo_polys, line, hw_max + bld_reach + MARGIN)
     cache = pointcloud_cache(area)
     lo, hi = line.min(0) - band, line.max(0) + band
     hist: dict[int, int] = {}
@@ -701,6 +1198,8 @@ def build_scenery(stage: Stage) -> Path:
         if not len(p.x):
             continue
         gather(p, accs, far_accs, hist)
+        if bd_sampler.active:
+            bd_sampler.add(p.x, p.y, p.z, p.classification)
         del p
 
     check = _data_check(hist, accs, res, min_density(provider.info))
@@ -709,12 +1208,24 @@ def build_scenery(stage: Stage) -> Path:
     for f in out_dir.glob("rock_*.npz"):
         f.unlink()
     lcv = _LandCover(area, out_dir, res, check["trees"])
-    near = _detect_near(keys, accs, res, check, lcv, out_dir)
-    trees = near["trees"] + (_detect_far(accs, far_accs, lcv) if check["trees"] else [])
+    luveg = _LandUseVeg(area)
+    near = _detect_near(keys, accs, res, check, lcv, out_dir, luveg)
+    trees = near["trees"] + (_detect_far(accs, far_accs, lcv, luveg) if check["trees"] else [])
     del accs, far_accs
 
     edge = EdgeDistance(ci["cl"], ci["hw"], ci["s"])
-    out_trees, out_bld = _within_reach(edge, trees, near["buildings"], cfg.max_distance_m, far_m)
+    dtm = None
+    if bd_sampler.active:
+        try:
+            from ..core.raster import load_terrain
+
+            dtm = load_terrain(area)
+        except Exception:  # noqa: BLE001
+            dtm = None
+    bd_blds = bd_sampler.finalize(edge, dtm=dtm) if bd_sampler.active else []
+    lidar_blds = _enrich_lidar_buildings(near["buildings"], edge, sampler=bd_sampler)
+    all_blds = bd_blds + lidar_blds
+    out_trees, out_bld = _within_reach(edge, trees, all_blds, cfg.max_distance_m, far_m, bld_max_m=bld_reach)
     out_cover = _cover_within_reach(stage, edge, near["cover"], near["verge_far"])
     (out_dir / "cover.json").write_text(json.dumps({"crs": area.crs, **out_cover}), encoding="utf-8")
     (out_dir / "trees.json").write_text(json.dumps({"crs": area.crs, "trees": out_trees}), encoding="utf-8")
@@ -730,6 +1241,7 @@ def build_scenery(stage: Stage) -> Path:
         "max_distance_m": cfg.max_distance_m,
         "pointcloud": provider.info.id,
         "landcover": lc.info.id if lc else None,
+        "landuse": luveg.provider_id,
         "check": check,
         "support": {k: sup[k] for k in ("trees", "buildings", "classes", "density")},
         "trees": len(out_trees),
@@ -738,6 +1250,7 @@ def build_scenery(stage: Stage) -> Path:
         "trees_by_kind": kinds_n,
         "tree_height_p10_p50_p90": [round(float(q), 1) for q in np.percentile(hs, [10, 50, 90])],
         "buildings": len(out_bld),
+        "buildings_bdtopo": sum(1 for b in out_bld if b.get("source") == "bdtopo"),
         "cover_samples": {k: len(v) for k, v in out_cover.items()},
         "building_m2": round(sum(b["length"] * b["width"] for b in out_bld)),
         "cover_pct": {k: round(100 * v / stats["seen_m2"], 1) for k, v in stats.items() if k != "seen_m2"}
@@ -747,9 +1260,12 @@ def build_scenery(stage: Stage) -> Path:
     }
     idx = out_dir / "index.json"
     idx.write_text(json.dumps(index, indent=1), encoding="utf-8")
-    manifest.record_derived(area, "scenery", idx, inputs=["pointcloud", "centreline"] + (["landcover"] if lc else []),
+    inputs = ["pointcloud", "centreline"] + (["landcover"] if lc else []) + (["landuse"] if luveg.active else [])
+    manifest.record_derived(area, "scenery", idx, inputs=inputs,
                             osm_derived=False, stats={k: index[k] for k in ("trees", "buildings")})  # fmt: skip
-    print(f"  scenery: {len(out_trees)} trees {kinds_n}, {len(out_bld)} building pieces, {index['seconds']} s")
+    bd_n = index["buildings_bdtopo"]
+    li_n = len(out_bld) - bd_n
+    print(f"  scenery: {len(out_trees)} trees {kinds_n}, {len(out_bld)} building pieces ({bd_n} BD TOPO, {li_n} LiDAR), {index['seconds']} s")
     for n in check["notes"]:
         print(f"  NOTE: {n}")
     return idx
@@ -773,6 +1289,7 @@ def scenery_view(stage: Stage) -> dict:
         lon, lat = inv.transform([t["x"] for t in trees], [t["y"] for t in trees])
         out_t = [[round(a, 7), round(b, 7), t["height"], t["kind"]] for a, b, t in zip(lon, lat, trees)]
     out_b = []
+    out_b_meta = []
     for b in blds:
         u = np.array([np.cos(b["angle"]), np.sin(b["angle"])])
         v = np.array([-u[1], u[0]])
@@ -781,8 +1298,28 @@ def scenery_view(stage: Stage) -> dict:
             c + su * u * b["length"] / 2 + sv * v * b["width"] / 2 for su, sv in ((-1, -1), (1, -1), (1, 1), (-1, 1))
         ]
         lon, lat = inv.transform([p[0] for p in ring], [p[1] for p in ring])
+        clon, clat = inv.transform(b["x"], b["y"])
         out_b.append([[round(a, 7), round(b_, 7)] for a, b_ in zip(lon, lat)])
-    return {"trees": out_t, "buildings": out_b, "stats": stats}
+        out_b_meta.append(
+            {
+                "at": [round(float(clon), 7), round(float(clat), 7)],
+                "usage": b.get("usage", "residential"),
+                "floors": int(b.get("floors", 1)),
+                "height": float(b.get("height", 0.0)),
+                "eave_h": float(b.get("eave_h", b.get("height", 0.0))),
+                "length": float(b["length"]),
+                "width": float(b["width"]),
+                "angle": float(b["angle"]),
+                "front_side": int(b.get("front_side", 1)),
+                "edge_m": float(b.get("edge_m", 0.0)),
+                "source": b.get("source", "lidar"),
+                "nature": b.get("nature", ""),
+                "wall_mat": b.get("wall_mat", ""),
+                "roof_mat": b.get("roof_mat", ""),
+                "bdtopo_id": b.get("bdtopo_id", ""),
+            }
+        )
+    return {"trees": out_t, "buildings": out_b, "building_meta": out_b_meta, "stats": stats}
 
 
 def town_lookup(stage: Stage):

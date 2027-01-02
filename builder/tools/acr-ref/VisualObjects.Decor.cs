@@ -41,12 +41,13 @@ internal static partial class VisualObjects
         /// An instance in the physics bounds. True if it is decor: collected to be drawn after the loop (Draw), or counted
         /// as not drawn: decor off, no game mesh (not --visuals-textured, or nothing left to draw), over
         /// max_game_mesh_triangles, or reaching into the road corridor as a render mesh may not (never drawn as a proxy).
-        public bool Collect(string tname, Mesh? mesh, Matrix4x4 m, V3 at, string id, int maxGameTris, Func<Mesh, double> depth, double penLimit)
+        public bool Collect(string tname, Mesh? mesh, Matrix4x4 m, V3 at, string id, int maxGameTris, Func<Mesh, double> depth, double penLimit, Func<string, bool>? customMaterials = null)
         {
             if (!templates.TryGetValue(tname, out var dc)) return false;
             dc.Seen++;
-            if (!On || mesh is not { Game: true }) return true;
-            if (mesh.Idx.Length / 3 > maxGameTris) { dc.Heavy++; return true; }
+            bool isCustom = customMaterials is not null && mesh is not null && !mesh.Game && mesh.TriMaterial.Any(customMaterials);
+            if (!On || mesh is null || (!mesh.Game && !isCustom)) return true;
+            if (!isCustom && mesh.Idx.Length / 3 > maxGameTris) { dc.Heavy++; return true; }
             if (depth(mesh) is var dd && dd > penLimit) { dc.Road++; dc.RoadDepth = Math.Max(dc.RoadDepth, dd); return true; }
             draw.Add((tname, mesh, m, at, id));
             return true;
@@ -108,9 +109,18 @@ internal static partial class VisualObjects
                 {
                     dc.Drawn++; dc.Triangles += mesh.Idx.Length / 3;
                     if (byRefd) { dc.ByRef++; continue; }   // placed by reference above
-                    AddMeshSplit(t => sec[mesh.TriMaterial[t]], _ => false, mesh, m, ue);
-                    if (!keys.TryGetValue(mesh, out var ks)) keys[mesh] = ks = mesh.TriMaterial.Distinct().ToArray();
-                    foreach (var key in ks) counts[key] = counts.GetValueOrDefault(key) + 1;
+                    if (mesh.Game)
+                    {
+                        AddMeshSplit(t => sec[mesh.TriMaterial[t]], _ => false, mesh, m, ue);
+                        if (!keys.TryGetValue(mesh, out var ks)) keys[mesh] = ks = mesh.TriMaterial.Distinct().ToArray();
+                        foreach (var key in ks) counts[key] = counts.GetValueOrDefault(key) + 1;
+                    }
+                    else
+                    {
+                        AddMeshSplit(t => sec.GetValueOrDefault(CustomPrefix + mesh.TriMaterial[t]) ?? sec["concrete"], _ => false, mesh, m, ue);
+                        if (!keys.TryGetValue(mesh, out var ks)) keys[mesh] = ks = mesh.TriMaterial.Distinct().Select(k => CustomPrefix + k).ToArray();
+                        foreach (var key in ks) counts[key] = counts.GetValueOrDefault(key) + 1;
+                    }
                 }
                 dc.Bytes = sec.Sum(kv => ProcMesh.VertexBytes(kv.Value, start[kv.Key].v, kv.Value.Pos.Count) + 4L * (kv.Value.Idx.Count - start[kv.Key].i));
             }

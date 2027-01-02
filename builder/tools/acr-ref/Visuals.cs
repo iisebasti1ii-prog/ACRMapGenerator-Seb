@@ -285,10 +285,13 @@ internal static partial class Visuals   // fork extension: partial (Visuals.IrOb
         if (edges is not null && opt.NativeGround is not null) NativeGround.Weld([terrain, .. GroundLooks.Used(linings).Select(l => l.Section)]);
         JsonObject? landCover = null; NativeGround.Cover? cover = null;   // its report and the map
         var nativeParts = opt.NativeGround is not null ? NativeParts(opt, terrain, linings, ir, pl, out landCover, out cover) : null;
+        var groundVergeTiles = new Dictionary<string, double>();
+        var edgeMics = EdgeMics(opt, dr2, openGame, groundVergeTiles);
         var edgeStrips = edges?.Cut(ir, pl, [(opt.Style ?? "road", cfg, road), .. styledRoads.Select(x => (x.Style, x.Cfg, x.Section))],
-                                    EdgeGrounds(opt, terrain, linings, nativeParts), EdgeMics(opt, dr2, openGame), r) ?? [];
+                                    EdgeGrounds(opt, terrain, linings, nativeParts), edgeMics, r) ?? [];
         foreach (var (lining, own, at) in ditches)   // after the road's, which ends in the ditch: what is left of it
-            edgeStrips.AddRange(at.Cut(ir, pl, [("ditch_" + lining.Name, own, lining.Section)], EdgeGrounds(opt, terrain, linings, nativeParts), EdgeMics(opt, dr2, openGame), r, "ditch edges"));
+            edgeStrips.AddRange(at.Cut(ir, pl, [("ditch_" + lining.Name, own, lining.Section)], EdgeGrounds(opt, terrain, linings, nativeParts), edgeMics, r, "ditch edges"));
+        ApplyGroundVerge(edgeStrips, groundVergeTiles, dr2);
         int terrainMat = Mat(ground, "terrain"), roadMat = Mat(ground, "road");
         var bakeSections = new List<(string name, ProcMesh.Section s, int mat)>();
         if (opt.NativeGround is not null)   // fork extension: the game's own tiling textures, no aerial imagery (Visuals.NativeGround.cs)
@@ -393,9 +396,13 @@ internal static partial class Visuals   // fork extension: partial (Visuals.IrOb
                 if (d is null) noTex[mat] = w!;
                 return objDiffuse[mat] = d;
             }
-            // fork extension: with the game meshes (acr_render), by reference and the decor's room (Visuals.IrObjects.cs)
+            // fork extension: with the game meshes (acr_render), by reference, custom PBR materials and the decor's room
+            var customMats = LoadCustomMaterials(ir, opt);
+            var (customGameMats, customGameMatTpls) = CookVehicleLiveries(ir, customMats, dr2, cfg);
             var (objSecs, objRep, acrMatClass, gameGates) = BuildObjects(cell, e, ir, pl, cfg, opt, objects, inPhysicsBounds,
-                                                              objJson is null ? null : m => Diffuse(m) is not null, openGame, sections, vistaBuilt?.Item1);
+                                                              objJson is null ? null : m => Diffuse(m) is not null, openGame, sections, vistaBuilt?.Item1,
+                                                              customMaterials: customMats is null ? null : customMats.ContainsKey,
+                                                              customGameMats: customGameMats, customGameMatTpls: customGameMatTpls);
             if (gameGates) { HideGates(gates, d0 + new Vector3(0, 0, 100)); gatesBy = "the game's gantry by reference (objects.by_reference.gates)"; }   // fork extension
             foreach (var cls in VisualObjects.Classes.Where(c => objSecs[c].Idx.Count > 0))
             {
@@ -404,6 +411,7 @@ internal static partial class Visuals   // fork extension: partial (Visuals.IrOb
             AddGameMeshSections(objSecs, acrMatClass, sections, mats, sectionNames, MatPath);   // fork extension
             AddFacadeSections(ir, objSecs, sections, mats, sectionNames, dr2, MatPath, Mat("object_materials", "concrete"), objRep);   // fork extension: façades (Visuals.Facades.cs)
             AddStripSections(ir, objSecs, sections, mats, sectionNames, dr2, MatPath, Mat("object_materials", "concrete"), objRep);   // fork extension: tape (Visuals.Strips.cs)
+            AddCustomMaterialSections(ir, customMats, objSecs, sections, mats, sectionNames, dr2, MatPath, Mat("object_materials", "concrete"), objRep);   // fork extension: custom PBR materials (Visuals.CustomMaterials.cs)
             var drawn = new HashSet<string>();
             foreach (var (key, s) in objSecs.Where(kv => kv.Key.StartsWith(VisualObjects.Dr2Prefix) && kv.Value.Idx.Count > 0).OrderBy(kv => kv.Key))
             {
@@ -681,7 +689,7 @@ internal static partial class Visuals   // fork extension: partial (Visuals.IrOb
             for (int i = 0; i < n; i++)
             {
                 var name = names[i]!.GetValue<string>();
-                if (name is "dummy" or "terrain" or "road" or "gates" || name.StartsWith("terrain:") || name.StartsWith("road:") || name.StartsWith(StripSection)) continue;   // fork extension: road:<style>, tape
+                if (name is "dummy" or "terrain" or "road" or "gates" || name.StartsWith("terrain:") || name.StartsWith("road:") || name.StartsWith(StripSection) || name == "objects:custom:road_marking_paint" || name.StartsWith("objects:custom:sidewalk_")) continue;   // fork extension: road:<style>, tape, road markings, sidewalks/islands
                 bool soft = name == "objects:soft", isPosts = name == "posts";
                 double limit = isPosts ? cfg.Num("markers", "post_width_m") * 75 : soft ? 0 : probe.MaxPen + tol;
                 var s = secs[i];

@@ -20,13 +20,16 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 Kind = Literal[
     "start", "time_control", "zone_end", "finish_warning", "finish", "stop_3", "stop_2", "stop_1", "stop", "canopy_tent",
     "radio_warning", "radio_point", "medical_warning", "medical_point",
-    "tape", "crowd_barrier",
+    "tape", "crowd_barrier", "bocage_hedge", "gravel_cut", "power_line", "road_marking",
     "no_public",
     "junction_arrow", "distance_sign", "jump_measure", "corner_cut",
+    "curve_marker", "french_sign",
     "plastic_barrier", "hay_bale", "hay_bale_standing", "straw_bale", "straw_bale_standing",
     "ambulance", "intervention_car", "service_car",
     "parked_car", "crew_van", "recovery_tractor",
     "bale_left", "bale_right", "chevron_left", "chevron_right", "cone",
+    "power_pole", "bus_stop", "wayside_cross", "farm_gate", "wood_stack", "straw_stack", "trailer",
+    "custom_building",
     "spectator",
 ]  # fmt: skip
 GROUPS: dict[str, tuple[str, ...]] = {
@@ -46,11 +49,16 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "points": ("radio_warning", "radio_point", "medical_warning", "medical_point"),
     "tape": ("tape",),
     "crowd_barriers": ("crowd_barrier",),
+    "bocage_lines": ("bocage_hedge", "gravel_cut", "power_line"),
+    "road_markings": ("road_marking",),
     "no_public": ("no_public",),
     "course": ("junction_arrow", "distance_sign", "jump_measure", "corner_cut"),
+    "french_signs": ("curve_marker", "french_sign"),
     "barriers": ("plastic_barrier",),
     "vehicles": ("ambulance", "intervention_car", "service_car"),
     "parked": ("parked_car", "crew_van", "recovery_tractor"),
+    "rural": ("power_pole", "bus_stop", "wayside_cross", "farm_gate", "wood_stack", "straw_stack", "trailer"),
+    "buildings": ("custom_building",),
     "chicane": (
         "bale_left",
         "bale_right",
@@ -70,7 +78,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
 # places a chicane: a variant's are the full stage's copied to it (3 · Props, Copy), turned round for a reversed one
 DRIVE_GROUPS = ("signs", "points", "vehicles", "course", "chicane")
 DRIVE_KINDS: tuple[str, ...] = tuple(k for g in DRIVE_GROUPS for k in GROUPS[g])
-BY_HAND = ("chicane", "crowd_barriers", "parked")  # groups with no rule
+BY_HAND = ("chicane", "crowd_barriers", "parked", "bocage_lines", "road_markings", "french_signs", "rural", "buildings")  # groups with no rule
 HAND_KINDS = (
     "jump_measure",
     "corner_cut",
@@ -92,12 +100,28 @@ MODELS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "crew_van": {v: ("white", "gray", "black", "blue", "red") for v in ("cargo", "passenger")},
     "ambulance": {  # its livery, painted one way
-        v: () for v in ("france", "monte_carlo", "greece", "spain", "wales", "finland", "sweden", "japan")
+        v: () for v in ("france", "vsav", "monte_carlo", "greece", "spain", "wales", "finland", "sweden", "japan")
     },
     "recovery_tractor": {"tractor": ("green", "red", "blue")},
     "junction_arrow": {v: ("orange", "yellow") for v in ("left", "right", "straight")},  # as the drivers see it
     "distance_sign": {v: ("white", "yellow") for v in ("50", "100", "150", "200")},
     "jump_measure": {v: ("white",) for v in ("5", "10", "15", "20", "25", "30", "40", "50", "60")},
+    "power_line": {v: () for v in ("wood", "tall", "arm", "wales")},
+    "bocage_hedge": {v: () for v in ("dense", "coppice", "airy")},
+    "gravel_cut": {v: ("light", "medium", "dense", "heavy") for v in ("alsace_fine", "alsace_coarse", "light", "muddy")},
+    "road_marking": {v: () for v in ("stop", "yield", "crosswalk")},
+    "power_pole": {v: () for v in ("wood_low", "tall", "arm", "wales")},
+    "curve_marker": {v: () for v in ("j1", "j4_single", "j4_angle", "j4_tall", "j4_wide")},
+    "french_sign": {
+        v: ()
+        for v in (
+            "left_turn", "right_turn", "double_bend", "narrow_road", "crossroads",
+            "danger", "bump", "slippery", "stop", "speed_30", "speed_50", "speed_70", "mile_marker",
+        )
+    },
+    "farm_gate": {v: () for v in ("metal", "wood", "alsace")},
+    "wood_stack": {v: () for v in ("small", "wide")},
+    "trailer": {v: () for v in ("livestock", "flatbed", "tank")},
 }
 # the countries whose ambulance the game has, and the nearest in looks for others
 OWN_LIVERY = {
@@ -109,7 +133,7 @@ LIVERY = OWN_LIVERY | {
     "AD": "spain", "BE": "france", "LU": "france", "CH": "france", "RE": "france", "IT": "monte_carlo",
 }  # fmt: skip
 TAPE_COLORS = ("red", "green")  # a tape's, all over
-LINES = ("tape", "crowd_barrier")  # the kinds with a line, the others have a place
+LINES = ("tape", "crowd_barrier", "bocage_hedge", "gravel_cut", "power_line", "road_marking")  # the kinds with a line, the others have a place
 KINDS: tuple[str, ...] = get_args(Kind)
 MAX_OBJECTS = 5000  # in one stage file
 MAX_SPECTATORS = 1000
@@ -134,7 +158,11 @@ class RallyObject(BaseModel):
     heading: float = Field(default=0.0, ge=0.0, lt=360.0)
     line: list[tuple[float, float]] | None = None
     color: str | None = None  # a tape all of this (None: red and white); one of MODELS painted so
-    model: str | None = None  # of MODELS
+    model: str | None = None  # of MODELS (or a library building id for custom_building)
+    scale: float | None = Field(default=None, gt=0.2, le=4.0)  # custom_building only
+    gap_m: float | None = Field(default=None, ge=0.1, le=3.0)  # road_marking (crosswalk spacing between stripes)
+    length_m: float | None = Field(default=None, ge=0.0, le=50.0)  # road_marking (crosswalk stripe len / stop-yield approach line len)
+    side: Literal["left", "right"] | None = None  # road_marking (stop/yield perpendicular line side)
     # spectators and their tape with the same number: moved, turned and removed together on the map. Not for the build
     group: int | None = Field(default=None, ge=1)
 
@@ -147,12 +175,20 @@ class RallyObject(BaseModel):
             raise ValueError(f"{self.kind} has an at (lon, lat), and no line")
         if self.group is not None and self.kind not in GROUPED:
             raise ValueError(f"{self.kind} in a group: only {', '.join(GROUPED)}")
-        models = MODELS.get(self.kind, {})
-        if self.model is not None and self.model not in models:
-            raise ValueError(f"{self.kind} model {self.model!r}: {', '.join(models) or 'it has none'}")
-        colors = TAPE_COLORS if self.kind == "tape" else models[self.model or next(iter(models))] if models else ()
-        if self.color is not None and self.color not in colors:
-            raise ValueError(f"{self.kind} color {self.color!r}: {', '.join(colors) or 'it has none'}")
+        if self.scale is not None and self.kind != "custom_building":
+            raise ValueError(f"{self.kind} has no scale: only custom_building")
+        if (self.gap_m is not None or self.length_m is not None or self.side is not None) and self.kind != "road_marking":
+            raise ValueError(f"{self.kind} has no gap_m/length_m/side: only road_marking")
+        if self.kind == "custom_building":
+            if self.color is not None:
+                raise ValueError("custom_building has no color")
+        else:
+            models = MODELS.get(self.kind, {})
+            if self.model is not None and self.model not in models:
+                raise ValueError(f"{self.kind} model {self.model!r}: {', '.join(models) or 'it has none'}")
+            colors = TAPE_COLORS if self.kind == "tape" else models[self.model or next(iter(models))] if models else ()
+            if self.color is not None and self.color not in colors:
+                raise ValueError(f"{self.kind} color {self.color!r}: {', '.join(colors) or 'it has none'}")
         for lon, lat in self.line or [self.at]:
             if not (-180 <= lon <= 180 and -90 <= lat <= 90):
                 raise ValueError(f"{self.kind}: {lon}, {lat} is not a lon, lat")
@@ -211,7 +247,10 @@ def line(o: dict) -> str:
     def p(q) -> str:
         return f"[{q[0]:.7f}, {q[1]:.7f}]"
 
-    color = "".join(f', {k} = "{o[k]}"' for k in ("model", "color") if o.get(k))
+    color = "".join(f', {k} = "{o[k]}"' for k in ("model", "color", "side") if o.get(k))
+    color += f", scale = {o['scale']:.3f}" if o.get("scale") is not None else ""
+    color += f", gap_m = {o['gap_m']:.2f}" if o.get("gap_m") is not None else ""
+    color += f", length_m = {o['length_m']:.2f}" if o.get("length_m") is not None else ""
     color += f", group = {o['group']}" if o.get("group") else ""
     if o["kind"] in LINES:
         return f'  {{ kind = "{o["kind"]}", line = [{", ".join(p(q) for q in o["line"])}]{color} }},\n'

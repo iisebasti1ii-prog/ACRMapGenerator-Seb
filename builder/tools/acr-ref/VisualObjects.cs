@@ -48,6 +48,7 @@ internal static partial class VisualObjects
 
     /// Prefix of the per-DR2-material sections (dr2Materials): "dr2:" + glb material name.
     public const string Dr2Prefix = "dr2:";
+    public const string CustomPrefix = "custom:";   // fork extension: Visuals.CustomMaterials.cs
 
     /// dr2Materials (v1.8): render-mesh instances put their triangles of the accepted DR2 materials into one section per
     /// material, with the glb's TEXCOORD_0; everything else stays in the class sections as before.
@@ -59,7 +60,8 @@ internal static partial class VisualObjects
     public static (Dictionary<string, ProcMesh.Section> sections, JsonObject report) Build(
         StageBuild.Ir ir, StageBuild.Placement pl, Toml cfg, ObjectColliders.Result objs, Func<V3, bool> inPhysicsBounds, string vegetation, string? canopies = null,
         Func<string, bool>? dr2Materials = null, Func<string, int, GameMesh.Data>? gameMesh = null, GameMeshInstances? byRef = null,
-        long decorRoom = long.MaxValue, Action<RoadRefusal>? roadRefusal = null)   // fork extension: byRef, decorRoom, roadRefusal
+        long decorRoom = long.MaxValue, Action<RoadRefusal>? roadRefusal = null, Func<string, bool>? customMaterials = null,
+        Dictionary<string, string>? customGameMats = null)   // fork extension: byRef, decorRoom, roadRefusal, customMaterials, customGameMats
     {
         int maxMeshTris = (int)cfg.Num("objects", "max_mesh_triangles");
         int maxGameTris = MaxGameTriangles(cfg, maxMeshTris);   // fork extension
@@ -70,7 +72,7 @@ internal static partial class VisualObjects
         var counts = Classes.ToDictionary(c => c, _ => 0);
 
         var meshes = new Dictionary<string, Mesh>();
-        foreach (var g in new Glb(Path.Combine(ir.Dir, "render", "objects.glb")).Primitives(withUv: dr2Materials is not null || HasOwnTexture(ir.Objects)).GroupBy(p => p.Mesh))
+        foreach (var g in new Glb(Path.Combine(ir.Dir, "render", "objects.glb")).Primitives(withUv: dr2Materials is not null || HasOwnTexture(ir.Objects) || customMaterials is not null).GroupBy(p => p.Mesh))
         {
             var pos = new List<Vector3>(); var idx = new List<uint>(); var uv = new List<Vector2>(); var triMat = new List<string>();
             foreach (var p in g)
@@ -82,6 +84,7 @@ internal static partial class VisualObjects
                 idx.AddRange(p.Indices.Select(i => i + b));
                 triMat.AddRange(Enumerable.Repeat(p.Material, p.Indices.Length / 3));
                 if (dr2Materials is not null && dr2Materials(p.Material)) sec.TryAdd(Dr2Prefix + p.Material, new ProcMesh.Section());
+                if (customMaterials is not null && customMaterials(p.Material)) sec.TryAdd(CustomPrefix + p.Material, new ProcMesh.Section());   // fork extension
             }
             var mn = new Vector3(float.MaxValue); var mx = new Vector3(float.MinValue);
             foreach (var v in pos) { mn = Vector3.Min(mn, v); mx = Vector3.Max(mx, v); }
@@ -100,7 +103,7 @@ internal static partial class VisualObjects
         {
             if (strips.Has(tname)) continue;   // fork extension
             if (decor.SkipTemplate(tname, tpl)) continue;   // fork extension: decor while decor is off, its game mesh not read
-            if (gameMesh is not null && tpl?["acr_render"] is JsonObject ar) AddGameMesh(tname, ar, gameMesh, skipMats, meshes, sec, gameMeshes);   // fork extension
+            if (gameMesh is not null && tpl?["acr_render"] is JsonObject ar) AddGameMesh(tname, ar, gameMesh, skipMats, meshes, sec, gameMeshes, customGameMats);   // fork extension
         }
         MarkOnRoad(templates, meshes);   // fork extension: OnRoad.cs
         MarkOnSurface(templates, meshes);   // fork extension: OnSurface.cs
@@ -154,7 +157,7 @@ internal static partial class VisualObjects
             if (strips.Draw(tname, m, sec, Ue)) { perTemplate.TryAdd(tname, "strip"); continue; }   // fork extension: VisualObjects.Strips.cs
             meshes.TryGetValue(tname, out var mesh);
             // fork extension: decor is collected here and drawn after the loop, within its byte budget
-            if (decor.Collect(tname, mesh, m, Ue(origin), inst["id"]!.GetValue<string>(), maxGameTris, x => MeshDepth(x, m, Ue, objs.Probe, overhang), meshPenLimit)) continue;
+            if (decor.Collect(tname, mesh, m, Ue(origin), inst["id"]!.GetValue<string>(), maxGameTris, x => MeshDepth(x, m, Ue, objs.Probe, overhang), meshPenLimit, customMaterials)) continue;
             var shapes = kept.GetValueOrDefault(inst["id"]!.GetValue<string>()) ?? [];
             bool tree = shapes.Any(s => s.Material == "PM_WallWoodTreeTrunks") || TreeTemplate(templates[tname], treeClasses);
 
@@ -217,7 +220,7 @@ internal static partial class VisualObjects
                 }
                 perTemplate.TryAdd(tname, $"tree: trunk shapes, {crown}" + (mesh is { Game: true } ? $" (game mesh: {(mesh.Idx.Length / 3 > maxGameTris ? $"{mesh.Idx.Length / 3} triangles > {maxGameTris}" : "reaches into the road corridor")})" : ""));   // fork extension
             }
-            else if (shapes.Count > 0 && mesh is not null && (gameOk || !mesh.Game && mesh.Idx.Length / 3 <= maxMeshTris   // fork extension: gameOk
+            else if (shapes.Count > 0 && mesh is not null && (gameOk || !mesh.Game && mesh.Idx.Length / 3 <= (customMaterials is not null && mesh.TriMaterial.Any(customMaterials) ? maxGameTris : maxMeshTris)   // fork extension: gameOk, customMaterials
                      && MeshDepth(mesh, m, Ue, objs.Probe, overhang) is var depth && (depth <= meshPenLimit || Fallback(tname, depth))))
             {
                 meshInstances++;
@@ -236,6 +239,10 @@ internal static partial class VisualObjects
                 }
                 else if (facades.Draw(tname, inst["id"]!.GetValue<string>(), mesh, m, sec, Ue)) { }   // fork extension: façades (VisualObjects.Facades.cs)
                 else if (ownTextures.Draw(tname, mesh, m, sec, Ue)) { }   // fork extension: VisualObjects.OwnTexture.cs
+                else if (customMaterials is not null && mesh.TriMaterial.Any(customMaterials))   // fork extension: Visuals.CustomMaterials.cs
+                {
+                    AddMeshSplit(t => sec.GetValueOrDefault(CustomPrefix + mesh.TriMaterial[t]) ?? sec[cls], t => sec.ContainsKey(CustomPrefix + mesh.TriMaterial[t]), mesh, m, Ue);
+                }
                 else if (dr2Materials is null) AddMesh(sec[cls], mesh, m, pl, Ue);
                 else
                 {

@@ -196,6 +196,39 @@ internal sealed partial class Dr2Materials   // fork extension: partial (DropIn.
         return _mics[name] = path;
     }
 
+    /// fork extension (VehicleLiveryMic): copy of ambulance_mic_template (M_NonDriveableVehicleMain) with two custom
+    /// UDIM ID mask Texture2D packages and overridden BodyColor(R/G/B/C/M/Y) linear RGBA vector parameters.
+    public string VehicleLiveryMic(string name, string mask01, string mask02, IReadOnlyDictionary<string, float[]> colors)
+    {
+        if (_mics.TryGetValue(name, out var known)) return known;
+        var tpl = _cfg.Str("dr2_textures", "ambulance_mic_template");
+        var masks = _cfg.Arr("dr2_textures", "ambulance_mic_masks").Cast<string>().ToArray();
+        if (masks.Length != 2) throw new InvalidDataException("[dr2_textures] ambulance_mic_masks: two texture paths");
+        var pkg = new LegacyPackage(LegacyFile(tpl));
+        var path = $"{_root}/Mat/MI_{Clean(name)}";
+        static string Obj(string p) => p[(p.LastIndexOf('/') + 1)..];
+        void Rename(string from, string to)
+        {
+            int i = pkg.FindName(from);
+            if (i < 0) throw new InvalidDataException($"{tpl}: name {from} not found");
+            pkg.RenameName(i, to);
+        }
+        foreach (var (old, tex) in new[] { (masks[0], mask01), (masks[1], mask02) })
+        {
+            int imp = Enumerable.Range(0, pkg.ImportCount).Single(i => pkg.ImportName(i) == Obj(old) && pkg.ImportClassName(i) == "Texture2D");
+            Rename(pkg.ImportName(-pkg.ImportOuter(imp) - 1), tex);
+            Rename(Obj(old), Obj(tex));
+        }
+        foreach (var (param, rgba) in colors)
+            SetParameter(pkg, tpl, param, rgba);
+        Rename(pkg.ExportName(0), Obj(path));
+        Rename(pkg.PackageName, path);
+        pkg.SetPackageName(path);
+        pkg.SaveTo(Path.Combine(_outRoot, "acr", "Content", path["/Game/".Length..].Replace('/', Path.DirectorySeparatorChar) + ".uasset"));
+        Log.Add($"{path}: vehicle livery ({mask01}, {mask02})");
+        return _mics[name] = path;
+    }
+
     // ---- stand-in textures for stages whose location is not the one config/visuals.toml names ----------------------------
 
     bool Usable(string name)

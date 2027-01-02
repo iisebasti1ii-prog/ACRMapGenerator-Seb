@@ -684,7 +684,7 @@ def test_by_reference_read_from_the_builder_config(tmp_path):
 def test_caps_by_reference():
     copied, ref = ex.caps(False), ex.caps(True)
     assert copied == {"trees": ex.MAX_TREES, "distant_trees": 0, "grass": ex.MAX_GRASS, "shrub": ex.MAX_SHRUBS,
-                      "stone": ex.MAX_STONES}  # fmt: skip
+                      "hedge": ex.MAX_HEDGES, "stone": ex.MAX_STONES}  # fmt: skip
     assert all(ref[k] > copied[k] for k in copied)
     cl, hw = _road()
     edge = ex.EdgeDistance(cl, hw)
@@ -1103,3 +1103,80 @@ def test_every_point_cloud_file_counts_even_one_with_no_points_near_the_road(mon
         job._line(text)
         seen.append(job.progress)
     assert seen[-2:] == [[1, 2], None]
+
+
+def test_landuse_veg_guides_tree_kinds_and_extracts_oriented_hedges():
+    """BD TOPO vegetation polygons classify tall narrow trees as broadleaf in Haie/Bois, conifer in conifer woods,
+    mixed deterministically, and sample oriented hedge segments only where LiDAR confirms vegetation."""
+    res = 0.5
+    n = 120
+    pad = 8
+    x0, y1 = 0.0, n * res
+    haie_poly = {"type": "Polygon", "coordinates": [[[4.0, 26.0], [56.0, 26.0], [56.0, 34.0], [4.0, 34.0], [4.0, 26.0]]]}
+    conifer_poly = {"type": "Polygon", "coordinates": [[[4.0, 42.0], [56.0, 42.0], [56.0, 56.0], [4.0, 56.0], [4.0, 42.0]]]}
+    mixed_poly = {"type": "Polygon", "coordinates": [[[4.0, 4.0], [56.0, 4.0], [56.0, 18.0], [4.0, 18.0], [4.0, 4.0]]]}
+
+    lu = object.__new__(sc._LandUseVeg)
+    lu.provider_id = "ign_bdtopo_rpg"
+    lu.shapes = [
+        (mixed_poly, sc._geom_bounds(mixed_poly), 6, sc._VEG_CODES["mixed"], False),
+        (conifer_poly, sc._geom_bounds(conifer_poly), 6, sc._VEG_CODES["conifer"], False),
+        (haie_poly, sc._geom_bounds(haie_poly), 6, sc._VEG_CODES["broadleaf"], True),
+    ]
+    veg, haie = lu.tile_grids(x0, y1, n, res)
+    kinds = lu.kinds_on(veg, x0, y1, res)
+    assert kinds(60, 40) == "broadleaf"
+    assert kinds(24, 40) == "conifer"
+    mixed_seen = {kinds(100, c) for c in range(20, 100, 2)}
+    assert mixed_seen == {"broadleaf", "conifer"}
+
+    top, gsum, cnt = _canvas(n)
+    yy, xx = np.mgrid[0:n, 0:n] * res
+    west_haie = haie & (xx >= 10.0) & (xx <= 30.0)
+    top[west_haie] = 102.0
+    cnt[3][west_haie] = 5
+    _, masks = sc.detect_tile(top, gsum, cnt, res, kinds)
+
+    acc = sc._Acc(0, 0, res)
+    acc.x0, acc.y1, acc.n = x0 + pad * res, y1 - pad * res, n - 2 * pad
+    pts = sc._sample_hedges(haie, masks, acc, pad, res)
+    assert len(pts) >= 3
+    for p in pts:
+        assert len(p) == 5
+        ang = p[4]
+        assert min(ang, abs(np.pi - ang)) < 0.25
+
+
+def test_bocage_palette_reclassifies_unmapped_conifers_and_places_hedges():
+    """In bocage mode: unmapped fallback conifers become broadleaf, mapped conifers stay conifer, shrubs use temperate
+    broadleaf bushes (not Boxthorn), and oriented BD TOPO hedges are placed clear of the road as decor."""
+    cl, hw = _road()
+    edge = ex.EdgeDistance(cl, hw)
+    trees = [
+        {"x": 100.0, "y": 15.0, "ground": 0.0, "height": 14.0, "crown_r": 2.5, "kind": "conifer"},
+        {"x": 130.0, "y": 15.0, "ground": 0.0, "height": 14.0, "crown_r": 2.5, "kind": "conifer", "mapped": True},
+        {"x": 160.0, "y": 15.0, "ground": 0.0, "height": 10.0, "crown_r": 4.0, "kind": "broadleaf", "mapped": True},
+    ]
+    st = _stage(max_distance_m=40, palette="bocage")
+    placed = ex.place(st, trees, [], edge, (0, 400), by_ref=True)
+    by_x = {t["x"]: t for t in placed["trees"]}
+    assert by_x[100.0]["kind"] == "broadleaf" and by_x[100.0]["mesh"] in ex.PALETTES["bocage"]["broadleaf"]
+    assert by_x[130.0]["kind"] == "conifer" and by_x[130.0]["mesh"] in ex.PALETTES["bocage"]["conifer"]
+    assert by_x[160.0]["kind"] == "broadleaf"
+
+    cover = {
+        "grass": [],
+        "shrub": [[110.0, 10.0, 0.0, 1.5], [140.0, 12.0, 0.0, 2.4]],
+        "hedge": [[120.0, 8.0, 0.0, 2.2, 0.0], [126.0, 8.0, 0.0, 1.1, 0.0], [150.0, 3.2, 0.0, 2.0, 0.0]],
+        "stone": [],
+    }
+    cov = ex.place_cover(st, cover, edge, (0, 400), by_ref=True)
+    assert cov["shrub"] and all(not s["mesh"].startswith("Boxthorn") for s in cov["shrub"])
+    assert len(cov["hedge"]) == 2
+    assert all(not h.startswith("Hedge") for h in ex.HEDGE_PALETTES["bocage"])
+    for h in cov["hedge"]:
+        assert h["mesh"] in ex.HEDGE_PALETTES["bocage"]
+        assert not h["mesh"].startswith("Hedge")
+        m = ex.TREE_MESHES[h["mesh"]]
+        ring = ex._box_ring(np.array([h["x"], h["y"]]), m.hx * h["scale"], m.hy * h["scale"], h["yaw"], 0.05)
+        assert edge(ring).min() >= 0.30 - 0.02

@@ -51,13 +51,13 @@ def yaw_quats(yaw: np.ndarray) -> np.ndarray:
     return np.round(q, 6) + 0.0  # + 0.0: no -0.0
 
 
-def game_mesh(path: str, lod: int = 0, position=(0.0, 0.0, 0.0)) -> dict:
-    """One of the game's meshes drawn for a template (acr_render), moved by position in the template's frame."""
+def game_mesh(path: str, lod: int = 0, position=(0.0, 0.0, 0.0), rotation=(0.0, 0.0, 0.0, 1.0)) -> dict:
+    """One of the game's meshes drawn for a template (acr_render), moved and turned in the template's frame."""
     return {
         "mesh": path,
         "material": None,
         "lod": lod,
-        "transform": {"position": list(position), "rotation": [0.0, 0.0, 0.0, 1.0], "scale": None, "matrix": None},
+        "transform": {"position": list(position), "rotation": list(rotation), "scale": None, "matrix": None},
     }
 
 

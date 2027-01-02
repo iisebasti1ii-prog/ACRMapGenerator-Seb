@@ -10,7 +10,7 @@ internal static partial class Visuals
     /// the texture and MIC writer is made for them too, without a ground bake. The same with tape (Visuals.Strips.cs) and
     /// with meshes in a texture of their own (VisualObjects.OwnTexture.cs).
     internal static bool HasFacades(StageBuild.Ir ir, Options opt) =>
-        opt.Textured && !opt.Dr2 && (File.Exists(Path.Combine(ir.Dir, "render", "facades.dds")) || HasStrips(ir) || VisualObjects.HasOwnTexture(ir.Objects));
+        opt.Textured && !opt.Dr2 && (File.Exists(Path.Combine(ir.Dir, "render", "facades.dds")) || HasStrips(ir) || VisualObjects.HasOwnTexture(ir.Objects) || HasCustomMaterials(ir));   // fork extension: CustomMaterials
 
     /// The façade sections (VisualObjects.Facades: "facade:" + the texture's path in the Stage IR folder; the meshes with
     /// an acr_texture are in them too), each with

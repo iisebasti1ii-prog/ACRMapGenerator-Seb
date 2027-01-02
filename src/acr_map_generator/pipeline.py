@@ -390,7 +390,7 @@ def _scenery_params(st: Stage) -> dict:
     return {"max_distance_m": cfg.max_distance_m, "cover_band_m": cfg.cover_band_m, "far_trees_m": cfg.far_m,
             "edges": read_edges(st.path), "res": sc._cell(st), **consts,
             "provider": _provider(st, "pointcloud"), "landcover": _provider(st, "landcover"),
-            **_files_there(st, "pointcloud")}  # fmt: skip
+            "landuse": _provider(st, "landuse"), **_files_there(st, "pointcloud")}  # fmt: skip
 
 
 def _by_reference() -> bool:
@@ -414,6 +414,12 @@ def _menu_fingerprint(st: Stage) -> dict:
     from .export.menu_images import fingerprint
 
     return fingerprint(st)
+
+
+def _sculpt_fingerprint(st: Stage) -> str:
+    from .export.sculpt import sculpt_fingerprint
+
+    return sculpt_fingerprint(st.name)
 
 
 def _stage_ir(st: Stage):
@@ -621,12 +627,24 @@ STEPS: list[Step] = [
     ),
     Step(
         "scenery",
-        ("centreline", "junctions"),  # reads the point cloud itself ({pointcloud}), not the pointcloud step's output
+        ("centreline", "junctions", "landuse"),  # reads the point cloud itself ({pointcloud}), not the pointcloud step's output
         _scenery_params,
         _scenery,
         lambda st: _scenery_outputs(st, False),
         code=_code(
-            ("process/scenery.py", "{pointcloud}", "{landcover}", "core/laz.py", "process/pointcloud.py"),
+            (
+                "process/scenery.py",
+                "sources/buildings/__init__.py",
+                "sources/buildings/france_ign.py",
+                "sources/ign.py",
+                "process/landuse.py",
+                "process/imagery.py",
+                "{pointcloud}",
+                "{landcover}",
+                "{landuse}",
+                "core/laz.py",
+                "process/pointcloud.py",
+            ),
             CENTRELINE_CODE,
         ),
         doc="trees and buildings beside the road, found in a classified LiDAR point cloud ([scenery])",
@@ -639,7 +657,7 @@ STEPS: list[Step] = [
         _tree_heights,
         lambda st: _scenery_outputs(st, True),
         code=_code(
-            ("process/tree_heights.py", "core/warp.py", "process/scenery.py", "core/laz.py", "process/pointcloud.py"),
+            ("process/tree_heights.py", "core/warp.py", "process/scenery.py", "process/landuse.py", "core/laz.py", "process/pointcloud.py"),
             CENTRELINE_CODE,
         ),
         doc="trees beside the road from a map of tree heights, where no point cloud covers the stage ([scenery])",
@@ -659,6 +677,11 @@ STEPS: list[Step] = [
             (
                 "export/package.py",
                 "export/terrain_mesh.py",
+                "core/road_feel.py",
+                "export/road_surface_feel.py",
+                "core/terrain_edits.py",
+                "export/terrain_edits.py",
+                "export/sculpt.py",
                 "export/road_outline.py",
                 "export/gltf.py",
                 "export/images.py",
@@ -693,6 +716,18 @@ STEPS: list[Step] = [
             "scenery": st.config.scenery.model_dump(exclude={"conifer_pct"}),
             **({"planting": st.config.planting.model_dump()} if st.config.planting.trees else {}),
             "rally": st.config.rally.model_dump(exclude=set(rally_mod.INSTALL_ONLY)),  # the install's
+            **(
+                {"service_park": st.config.service_park.model_dump()}
+                if st.config.service_park.at is not None
+                else {}
+            ),
+            **(
+                {"terrain_edits": st.config.terrain_edits.model_dump()}
+                if not st.config.terrain_edits.empty
+                else {}
+            ),
+            "road_feel": st.config.road_feel.model_dump(),
+            **({"sculpt_3d": sf} if (sf := _sculpt_fingerprint(st)) else {}),
             # the builder places the game's meshes by reference: the scenery's caps (export/scenery.caps)
             "game_mesh_by_reference": _by_reference(),
         },
@@ -719,12 +754,20 @@ STEPS: list[Step] = [
                 "export/ir_objects.py",
                 "export/road_lines.py",
                 "export/scenery.py",
+                "export/building_library.py",
+                "export/normandy_starter.py",
                 "export/facades.py",
                 "process/scenery.py",
+                "process/landuse.py",
                 "process/pointcloud.py",
                 "core/laz.py",
                 "export/game_assets.py",
                 "export/terrain_mesh.py",
+                "core/road_feel.py",
+                "export/road_surface_feel.py",
+                "core/terrain_edits.py",
+                "export/terrain_edits.py",
+                "export/sculpt.py",
                 "export/road_outline.py",
                 "export/banks.py",
                 "export/gltf.py",

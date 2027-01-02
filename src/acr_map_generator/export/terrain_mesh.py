@@ -51,6 +51,14 @@ VERGE_MID = 0.6  # m beyond the road edge: the verge's middle point (ditch botto
 # a verge profile dz at or below this (m) is a ditch bottom (ditches are 0.05 m or deeper), above it a shoulder
 # (SHOULDER_DZ -0.03 under guardrails)
 DITCH_BELOW = -0.04
+SIDEWALK_ABOVE = 0.02  # m: verge profile dz above this is a raised sidewalk (concrete curb + asphalt deck)
+CURB_WIDTH = 0.15  # m: NF P 98-302 T2/A2 curb width (15 cm)
+CURB_BEVEL = 0.03  # m: T2 road-side batter (15 - 12 = 3 cm over 14 cm vue)
+CURB_BEVEL_A2 = 0.08  # m: A2 mountable chamfer width (8 cm over 6 cm vue)
+CS2_WIDTH = 0.25  # m: NF P 98-302 CS2 concrete gutter width (250 mm)
+CS2_DROP = -0.025  # m: CS2 cross-slope drop toward curb fil d'eau (135 -> 110 mm = -25 mm)
+SIDEWALK_OUT = 1.15  # m beyond road edge without CS2 gutter (0.15 curb + 1.00 deck)
+SIDEWALK_OUT_CS2 = 1.30  # m beyond road edge with CS2 gutter (0.25 CS2 + 0.15 curb + 0.90 deck)
 # A ditch's outer lip (the verge's outer row, VERGE m beyond the edge) held down (HeldGround, export/roadside.py
 # Plan.lip_hold): the terrain model draws a low bank beside the road (a field's edge, a gentle slope) spilling towards
 # it, so the ditch's outer side climbed it. Where the ground there stands up to LIP_FULL m above the road edge, the lip
@@ -105,23 +113,47 @@ def _ease(t):
     return 0.5 - 0.5 * np.cos(np.pi * np.clip(t, 0.0, 1.0))
 
 
-def verge_height(o, ze, zt, dz, om=VERGE_MID, w=1.0):
+def verge_height(o, ze, zt, dz, om=VERGE_MID, w=1.0, sw_profile=None, sw_gutter=None):
     """Height across the verge, o m beyond the road edge (0..VERGE), from the road edge height ze to the terrain zt.
 
     dz is the verge's middle point (om m out) relative to the edge: NaN = none (a straight line edge -> terrain);
     <= DITCH_BELOW a ditch bottom (never above that straight line, so a deeper real ditch stays), reached on cosine
     curves from the edge and up to the terrain, so the ditch leaves the road gently and its bottom is rounded; else a
-    shoulder at exactly that height (straight lines). w blends the profile over the straight line (0 = none).
+    shoulder at exactly that height (straight lines), or (> SIDEWALK_ABOVE) a raised sidewalk (T2/A2 + optional CS2
+    gutter). w blends the profile over the straight line (0 = none).
     """
     o, ze, zt, dz, om, w = np.broadcast_arrays(*(np.asarray(a, dtype=np.float64) for a in (o, ze, zt, dz, om, w)))
     line = ze + (o / VERGE) * (zt - ze)
     straight = ze + (om / VERGE) * (zt - ze)
     ditch = dz <= DITCH_BELOW
+    sidewalk = dz > SIDEWALK_ABOVE
     zm = np.where(np.isnan(dz), straight, np.where(ditch, np.minimum(ze + dz, straight), ze + dz))
     ti, to = o / om, (o - om) / (VERGE - om)
     inner = ze + (zm - ze) * np.where(ditch, _ease(ti), np.clip(ti, 0.0, 1.0))
     outer = zm + (zt - zm) * np.where(ditch, _ease(to), np.clip(to, 0.0, 1.0))
     prof = np.where(o < om, inner, outer)
+    if np.any(sidewalk):
+        is_a2 = np.zeros_like(sidewalk, dtype=bool) if sw_profile is None else (np.asarray(sw_profile, dtype=object) == "a2")
+        has_g = np.zeros_like(sidewalk, dtype=bool) if sw_gutter is None else np.asarray(sw_gutter, dtype=bool)
+        is_a2 = np.broadcast_to(is_a2, o.shape)
+        has_g = np.broadcast_to(has_g, o.shape)
+        g_w = np.where(has_g, CS2_WIDTH, 0.0)
+        g_dz = np.where(has_g, CS2_DROP, 0.0)
+        bevel = np.where(is_a2, CURB_BEVEL_A2, CURB_BEVEL)
+        deck_out = np.where(has_g, SIDEWALK_OUT_CS2, SIDEWALK_OUT)
+        z_gutter = ze + g_dz * np.clip(o / np.maximum(g_w, 1e-6), 0.0, 1.0)
+        sw_top = ze + g_dz + dz
+        sw_face = (ze + g_dz) + dz * np.clip((o - g_w) / bevel, 0.0, 1.0)
+        sw_deck = np.where(has_g & (o <= g_w), z_gutter, np.where(o <= g_w + bevel, sw_face, sw_top))
+        w_sw = np.where(np.isnan(dz), 0.0, np.clip(w, 0.0, 1.0))
+        sw_deck_tapered = ze + w_sw * (sw_deck - ze)
+        sw_edge_tapered = ze + w_sw * (sw_top - ze)
+        sw_back_tapered = sw_edge_tapered + (zt - sw_edge_tapered) * np.clip(
+            (o - deck_out) / np.maximum(VERGE - deck_out, 1e-6), 0.0, 1.0
+        )
+        sw_prof = np.where(o <= deck_out, sw_deck_tapered, sw_back_tapered)
+        w_std = np.where(np.isnan(dz), 0.0, np.clip(w, 0.0, 1.0))
+        return np.where(sidewalk, sw_prof, line + w_std * (prof - line))
     w = np.where(np.isnan(dz), 0.0, np.clip(w, 0.0, 1.0))
     return line + w * (prof - line)
 
@@ -195,16 +227,32 @@ class HeldGround:
         return z.reshape(shape)
 
 
-def verge_offsets(om, strip=None) -> np.ndarray:
+def verge_offsets(om, strip=None, sw_out=None, sw_in=None) -> np.ndarray:
     """(n, k) offsets beyond the road edge of a profiled verge's rows, outermost (VERGE) first, edge excluded. strip:
-    the edge strip's width per row (None: no strip), a row along its outer side where there is room."""
+    the edge strip's width per row (None: no strip), a row along its outer side where there is room. sw_out: optional
+    per-row sidewalk outer edge (m, NaN elsewhere) to snap the outer verge seam cleanly to the sidewalk back edge.
+    sw_in: optional (g_w, bevel) arrays for sidewalk rows to snap inner rows to the exact gutter/curb break-points."""
     om = np.asarray(om, dtype=np.float64)[:, None]
     outer = om + (VERGE - om) * np.array(VERGE_OUTER)
+    if sw_out is not None:
+        sw_o = np.asarray(sw_out, dtype=np.float64)[:, None]
+        outer = np.where(np.isfinite(sw_o), np.hstack([(om + sw_o) / 2.0, sw_o]), outer)
     if strip is None:
         inner = om * np.array(VERGE_INNER)
     else:
         w = np.asarray(strip, dtype=np.float64)[:, None]
         inner = np.where(w < om - STRIP_ROOM, np.hstack([w / 2, w, (w + om) / 2, om]), om * np.array(VERGE_INNER_STRIP))
+    if sw_in is not None:
+        gw, bv = (np.asarray(a, dtype=np.float64)[:, None] for a in sw_in)
+        is_sw = np.isfinite(bv)
+        has_g = is_sw & (gw > 0.0)
+        if inner.shape[1] == 3:
+            sw_cs2 = np.hstack([gw, gw + bv, om])
+            sw_nocs = np.hstack([bv, (bv + om) / 2.0, om])
+        else:
+            sw_cs2 = np.hstack([gw / 2.0, gw, gw + bv, om])
+            sw_nocs = np.hstack([bv / 2.0, bv, (bv + om) / 2.0, om])
+        inner = np.where(is_sw, np.where(has_g, sw_cs2, sw_nocs), inner)
     return np.hstack([np.full_like(om, VERGE), outer[:, ::-1], inner[:, ::-1]])
 
 
@@ -381,6 +429,8 @@ def build_tiles(
     edge_strip: tuple[np.ndarray, np.ndarray] | None = None,
     road_lines: RoadLines | None = None,
     banks: tuple[np.ndarray, np.ndarray] | None = None,
+    sidewalk_spec: tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None,
+    road_feel=None,
     coarser=None,
     too_many=None,
 ) -> list[Tile]:
@@ -428,10 +478,14 @@ def build_tiles(
     zc = np.zeros(len(s)) if z_corr is None else np.asarray(z_corr, dtype=np.float64)
     cl_left = left_normals(cl, y_south=True)
     deck = road_z is not None
-    look_d = shut_d = None  # the verge's own material per dense centreline sample (left, right), nearest vertex
+    look_d = shut_d = sw_g_d = sw_w_d = None  # the verge's own material per dense centreline sample (left, right), nearest vertex
     if verge_look is not None:
         k_d = nearest_vertex(s, t)
         look_d = tuple(np.asarray(v, dtype=object)[k_d] for v in verge_look)
+        if sidewalk_spec is not None:
+            sw_g_d = tuple(np.asarray(sidewalk_spec[i][1], dtype=bool)[k_d] for i in (0, 1))
+        if verge_mid is not None:
+            sw_w_d = tuple(np.interp(t, s, np.asarray(v.w, dtype=float)) for v in verge_mid)
         # where it has one and no side road's mouth: no road there
         mouths = (False, False) if verge_open is None else (np.asarray(v, dtype=bool)[k_d] for v in verge_open)
         shut_d = tuple((v != None) & ~np.asarray(m) for v, m in zip(look_d, mouths))  # noqa: E711 (object array)
@@ -542,21 +596,32 @@ def build_tiles(
     x_hi, y_hi = np.floor(x_hi / g) * g, np.floor(y_hi / g) * g
 
     # Road ribbon (global), then filtered where rows from both sides of a hairpin overlap
-    st, rxy = resample(centre_xy, RIBBON_STEP, s)
+    rf_active = road_feel is not None and road_feel.active
+    rib_step = float(road_feel.ribbon_step) if rf_active else RIBBON_STEP
+    st, rxy = resample(centre_xy, rib_step, s)
     nrm = -left_normals(rxy, y_south=True)
     # nrm is the right of travel in the stage frame (Y south): negative offsets are on the left
     hl_st, hr_st = np.interp(st, s, hl)[:, None], np.interp(st, s, hr)[:, None]
     # the road's columns across it, offsets from the line (left negative): its edges, halves and the line; with
-    # painted lines also both sides of each line (the centre one in the road's middle)
+    # painted lines also both sides of each line (the centre one in the road's middle); with active road_feel also
+    # intermediate wheel-track columns so crown, wheel ruts and L/R-asymmetric micro-bumps resolve cleanly in physics
     if road_lines is None:
-        road_offs = np.hstack([-hl_st, -0.5 * hl_st, 0.0 * hl_st, 0.5 * hr_st, hr_st])
+        if rf_active:
+            road_offs = np.hstack([
+                -hl_st, -0.75 * hl_st, -0.5 * hl_st, -0.25 * hl_st, 0.0 * hl_st,
+                0.25 * hr_st, 0.5 * hr_st, 0.75 * hr_st, hr_st,
+            ])
+        else:
+            road_offs = np.hstack([-hl_st, -0.5 * hl_st, 0.0 * hl_st, 0.5 * hr_st, hr_st])
     else:
         i0, lw, mid = road_lines.inset, road_lines.width, (hr_st - hl_st) / 2
-        road_offs = np.sort(
-            np.hstack([-hl_st, -hl_st + i0, -hl_st + i0 + lw, -0.5 * hl_st, mid - lw / 2, mid + lw / 2, 0.5 * hr_st,
-                       hr_st - i0 - lw, hr_st - i0, hr_st]),
-            axis=1,
-        )  # fmt: skip
+        cols_rl = [
+            -hl_st, -hl_st + i0, -hl_st + i0 + lw, -0.5 * hl_st, mid - lw / 2, mid + lw / 2, 0.5 * hr_st,
+            hr_st - i0 - lw, hr_st - i0, hr_st,
+        ]
+        if rf_active:
+            cols_rl.extend([-0.25 * hl_st, 0.25 * hr_st])
+        road_offs = np.sort(np.hstack(cols_rl), axis=1)
     n_road = road_offs.shape[1]
     strip_st = None if edge_strip is None else [np.interp(st, s, np.broadcast_to(v, (len(s),))) for v in edge_strip]
     profiles = verge_mid
@@ -569,10 +634,31 @@ def build_tiles(
         side_offs = [np.column_stack([np.full(len(st), VERGE), w]) for w in strip_st]
     else:  # rows across each verge (a ditch's curves, a shoulder), at the profile's own middle offset
         k_row = nearest_vertex(s, st)
-        side_offs = [  # (rows, k) each
-            verge_offsets(np.asarray(v.om, dtype=float)[k_row], None if strip_st is None else strip_st[i])
-            for i, v in enumerate(verge_mid)
-        ]
+        side_offs = []
+        for i, v in enumerate(verge_mid):
+            dz_r = np.asarray(v.dz, dtype=float)[k_row]
+            sw_r = ~np.isnan(dz_r) & (dz_r > SIDEWALK_ABOVE)
+            sw_o = sw_in = None
+            if sw_r.any():
+                sw_p_r = (
+                    np.asarray(sidewalk_spec[i][0], dtype=object)[k_row]
+                    if sidewalk_spec is not None
+                    else np.full(len(k_row), "t2", dtype=object)
+                )
+                sw_g_r = (
+                    np.asarray(sidewalk_spec[i][1], dtype=bool)[k_row]
+                    if sidewalk_spec is not None
+                    else np.zeros(len(k_row), dtype=bool)
+                )
+                sw_o = np.where(sw_r, np.where(sw_g_r, SIDEWALK_OUT_CS2, SIDEWALK_OUT), np.nan)
+                sw_gw = np.where(sw_r, np.where(sw_g_r, CS2_WIDTH, 0.0), np.nan)
+                sw_bv = np.where(sw_r, np.where(sw_p_r == "a2", CURB_BEVEL_A2, CURB_BEVEL), np.nan)
+                sw_in = (sw_gw, sw_bv)
+            side_offs.append(
+                verge_offsets(
+                    np.asarray(v.om, dtype=float)[k_row], None if strip_st is None else strip_st[i], sw_o, sw_in
+                )
+            )
     if profiles is not None:
         k_row = nearest_vertex(s, st)
     n_side = side_offs[0].shape[1]
@@ -582,22 +668,60 @@ def build_tiles(
     road_col = np.r_[np.zeros(n_side, bool), np.ones(n_road, bool), np.zeros(n_side, bool)]
     px = rxy[:, 0:1] + nrm[:, 0:1] * offs
     py = rxy[:, 1:2] + nrm[:, 1:2] * offs
-    pz = _smooth_rows(height(px, py) + np.interp(st, s, zc)[:, None], ROAD_Z_SIGMA / RIBBON_STEP)
+    pz = _smooth_rows(height(px, py) + np.interp(st, s, zc)[:, None], ROAD_Z_SIGMA / rib_step)
     rib = np.column_stack([px.ravel(), py.ravel(), pz.ravel()])
     nc = offs.shape[1]
     dist_rib, j_rib = tree.query(rib[:, :2])
-    if deck:  # road rows (not verges) sit exactly on the planar deck
+    if deck:  # road rows (not verges) sit on the planar deck + optional physical road micro-relief (FFB)
         on_road = np.tile(road_col, len(rxy))
-        rib[on_road, 2] = deck_height(rib[on_road, :2], j_rib[on_road])
+        z_deck = deck_height(rib[on_road, :2], j_rib[on_road])
+        if rf_active:
+            from .road_surface_feel import compute_road_relief
+
+            sw_l = sw_r = None
+            if profiles is not None:
+                k_sw = nearest_vertex(s, st)
+                dz_l = np.asarray(profiles[0].dz, dtype=float)[k_sw]
+                dz_r = np.asarray(profiles[1].dz, dtype=float)[k_sw]
+                sw_l = ~np.isnan(dz_l) & (dz_l > SIDEWALK_ABOVE)
+                sw_r = ~np.isnan(dz_r) & (dz_r > SIDEWALK_ABOVE)
+            z_planar_2d = z_deck.reshape(len(rxy), n_road)
+            dz_rf, rf_stats = compute_road_relief(
+                road_feel,
+                st,
+                road_offs,
+                hl_st,
+                hr_st,
+                px[:, n_side : n_side + n_road],
+                py[:, n_side : n_side + n_road],
+                z_planar_2d,
+                frame.to_proj,
+                sw_left=sw_l,
+                sw_right=sw_r,
+            )
+            z_deck = (z_planar_2d + dz_rf).ravel()
+            print(
+                f"  road feel ({road_feel.config.preset} x{road_feel.config.intensity:.2f}, {rib_step:.2f} m): "
+                f"RMS {rf_stats['total_rms_mm']:.1f} mm "
+                f"(LiDAR {rf_stats['lidar_rms_mm']:.1f}, profile {rf_stats['profile_rms_mm']:.1f}, "
+                f"grain {rf_stats['grain_rms_mm']:.1f}, defects {rf_stats['defects_rms_mm']:.1f}; "
+                f"max {rf_stats['max_abs_mm']:.1f} mm)"
+            )
+        rib[on_road, 2] = z_deck
     if profiles is not None:  # verge rows from the edge (deck) and the outer verge row (terrain)
         z2 = rib[:, 2].reshape(len(rxy), nc)
-        for v, cols, c_edge, c_out in (
+        for side_idx, (v, cols, c_edge, c_out) in enumerate((
             (profiles[0], range(1, n_side), n_side, 0),
             (profiles[1], range(nc - n_side, nc - 1), nc - n_side - 1, nc - 1),
-        ):
+        )):
             dz, om, w = (np.asarray(a, dtype=float)[k_row] for a in v)
+            sw_row = ~np.isnan(dz) & (dz > SIDEWALK_ABOVE)
+            if sw_row.any():
+                w = np.where(sw_row, np.interp(st, s, np.asarray(v.w, dtype=float)), w)
+            sw_p = np.asarray(sidewalk_spec[side_idx][0], dtype=object)[k_row] if sidewalk_spec is not None else None
+            sw_g = np.asarray(sidewalk_spec[side_idx][1], dtype=bool)[k_row] if sidewalk_spec is not None else None
             for c in cols:
-                z2[:, c] = verge_height(np.abs(verge[:, c]), z2[:, c_edge], z2[:, c_out], dz, om, w)
+                z2[:, c] = verge_height(np.abs(verge[:, c]), z2[:, c_edge], z2[:, c_out], dz, om, w, sw_p, sw_g)
         rib[:, 2] = z2.ravel()
     off_rib = np.abs(offs.ravel())
     if banks is not None:  # the rows along the banks: the ground as it is (export/banks.py smooths it)
@@ -624,7 +748,7 @@ def build_tiles(
         o = d - half_at(p, j)
         k = np.flatnonzero((o < VERGE) & ~past_end(p, j))
         along = t[j[k]] + rel[k, 1] * left[k, 0] - rel[k, 0] * left[k, 1]
-        r = np.clip(along / RIBBON_STEP, 0, len(rxy) - 1 - 1e-9)
+        r = np.clip(along / rib_step, 0, len(rxy) - 1 - 1e-9)
         r0 = r.astype(np.int64)
         zz = rib[: len(rxy) * nc, 2].reshape(len(rxy), nc)
         got = []
@@ -755,13 +879,21 @@ def build_tiles(
         if paint_d is not None and on_road.any():  # the painted lines: their own material
             i0, lw = road_lines.inset, road_lines.width
             in_l, in_r = hl_d[jc] - lat, hr_d[jc] + lat  # m in from each edge
-            paint = ((in_l > i0) & (in_l < i0 + lw) & paint_d[0][jc].astype(bool)) | (
-                (in_r > i0) & (in_r < i0 + lw) & paint_d[1][jc].astype(bool)
-            )
-            style = paint_d[2][jc]
-            dash = np.mod(t[jc], road_lines.dash + road_lines.gap) < road_lines.dash
+            dash_t1 = np.mod(t[jc], road_lines.dash + road_lines.gap) < road_lines.dash
+            dash_t2 = np.mod(t[jc], 6.5) < 3.0  # French T2 edge dashed (3.0 m painted / 3.5 m gap)
+            dash_t3 = np.mod(t[jc], 4.33) < 3.0  # French T3 dissuasion (3.0 m painted / 1.33 m gap)
+
+            def _style_on(arr, _jc=jc, _d1=dash_t1, _d2=dash_t2, _d3=dash_t3) -> np.ndarray:
+                st_arr = arr.astype(np.int8) * 2 if arr.dtype == bool else arr.astype(np.int8)
+                st_c = st_arr[_jc]
+                return (st_c == 2) | ((st_c == 1) & _d1) | ((st_c == 3) & _d2) | ((st_c == 4) & _d3)
+
             on_mid = np.abs(lat - (hl_d[jc] - hr_d[jc]) / 2) < lw / 2
-            paint |= on_mid & ((style == 2) | ((style == 1) & dash))
+            paint = (
+                ((in_l > i0) & (in_l < i0 + lw) & _style_on(paint_d[0]))
+                | ((in_r > i0) & (in_r < i0 + lw) & _style_on(paint_d[1]))
+                | (on_mid & _style_on(paint_d[2]))
+            )
             paint &= on_road & ~past
             if paint.any():
                 mats["road_line"] = tri[paint]
@@ -783,11 +915,43 @@ def build_tiles(
                 mats[f"road_{name}"] = np.vstack([mats[f"road_{name}"], tri[k]]) if f"road_{name}" in mats else tri[k]
             off &= ex == None  # noqa: E711
         vg = off & (dc < hc + VERGE)
-        if look_d is not None and vg.any():  # a lined ditch's verge: its own material
+        if look_d is not None and vg.any():  # a lined ditch's or sidewalk's verge: its own material
             lk = np.where(on_left, look_d[0][jc], look_d[1][jc])
+            used_vg = np.zeros(len(tri), dtype=bool)
             for name in sorted({x for x in lk[vg] if x is not None}):
-                mats[name] = tri[vg & (lk == name) & ~past]
-            vg &= (lk == None) | past  # noqa: E711 (object array)
+                sel = vg & (lk == name) & ~past
+                if name == "sidewalk":
+                    sw_g_tri = (
+                        np.where(on_left, sw_g_d[0][jc], sw_g_d[1][jc])
+                        if sw_g_d is not None
+                        else np.zeros(len(tri), dtype=bool)
+                    )
+                    deck_out = np.where(sw_g_tri, SIDEWALK_OUT_CS2, SIDEWALK_OUT)
+                    sw_tri = sel & ((dc - hc) < deck_out)
+                    if sw_w_d is not None:
+                        sw_w_tri = np.where(on_left, sw_w_d[0][jc], sw_w_d[1][jc])
+                        sw_tri &= sw_w_tri > 0.05
+                    if sw_tri.any():
+                        idx_sw = np.flatnonzero(sw_tri)
+                        v_tri = tri[idx_sw]
+                        u_v, inv_v = np.unique(v_tri, return_inverse=True)
+                        v_xy = pts[used[u_v], :2]
+                        dv, jv = tree.query(v_xy)
+                        ov = dv - half_at(v_xy, jv)
+                        max_ov = ov[inv_v.reshape(-1, 3)].max(axis=1)
+                        sw_tri[idx_sw[max_ov > deck_out[idx_sw] + 0.03]] = False
+                    used_vg |= sw_tri
+                    tris = tri[sw_tri]
+                    if len(tris):
+                        mats["ditch_concrete_hard"] = (
+                            np.vstack([mats["ditch_concrete_hard"], tris]) if "ditch_concrete_hard" in mats else tris
+                        )
+                else:
+                    used_vg |= sel
+                    tris = tri[sel]
+                    if len(tris):
+                        mats[name] = np.vstack([mats[name], tris]) if name in mats else tris
+            vg &= ~used_vg
         if strip_d is not None and vg.any():  # the strip at the road's edge
             e = vg & ~past & (dc - hc < np.where(on_left, strip_d[0][jc], strip_d[1][jc]))
             mats["verge_edge"] = tri[e]

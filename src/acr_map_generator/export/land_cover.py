@@ -147,7 +147,15 @@ def class_lookup(area: Area):
     return classes
 
 
-def write_land_cover(area: Area, out: Path, ox: float, oy: float, pos: np.ndarray, road: np.ndarray) -> dict | None:
+def write_land_cover(
+    area: Area,
+    out: Path,
+    ox: float,
+    oy: float,
+    pos: np.ndarray,
+    road: np.ndarray,
+    surface_patches=None,
+) -> dict | None:
     """Writes out/render/land_cover/ over the collision mesh: pos its (n, 3) positions in the IR's frame, road the
     triangles of its road. Returns the stage.json summary, or None where there is no map (nothing written then)."""
     index = _index(area)
@@ -169,6 +177,10 @@ def write_land_cover(area: Area, out: Path, ox: float, oy: float, pos: np.ndarra
     grid[beside] = 0
     grid = _drop_small(grid, MIN_M2 / cell**2)
     grid[beside] = 0  # a short piece of road among the small areas
+    if surface_patches:
+        from .terrain_edits import apply_land_cover_patches
+
+        grid = apply_land_cover_patches(grid, names, min_x, min_z, cell, ox, oy, surface_patches, area.crs)
     if not grid.any():
         return None
     layer = manifest.load(area)["layers"]["landuse"]

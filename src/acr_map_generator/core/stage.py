@@ -52,6 +52,7 @@ from .files import read_line
 from .planting import PlantingConfig
 from .rally import DRIVE_KINDS, MAX_OBJECTS, RallyConfig, RallyObject
 from .replay import ReplayConfig
+from .road_feel import RoadFeelConfig
 from .surfaces import (  # noqa: F401  ROAD_AUTO: re-exported (the app reads it from here)
     CATEGORIES,
     LOOK_SURFACES,
@@ -61,6 +62,7 @@ from .surfaces import (  # noqa: F401  ROAD_AUTO: re-exported (the app reads it 
     SURFACES,
     looks_for,
 )
+from .terrain_edits import TerrainEditsConfig
 
 PROJECTS_DIR = paths.projects_dir()  # where projects are made (core/paths.py); remembered ones may be elsewhere
 TEMPLATE = paths.INSTALL_DIR / "locations" / "_template.toml"
@@ -409,9 +411,11 @@ ROADSIDE_KINDS = (
     "parapet",
     "wall",
     "rockface",
+    "sidewalk",
     "wire_fence",
     "wooden_fence",
     "barbed_net",
+    "hedge",
     "crowd_barrier_line",
     "tape_line",
     "barbed_wire",
@@ -432,8 +436,8 @@ class RoadsideRun(_Strict):
     # on branches or wooden posts, as the tape; safety_net: the game's orange safety netting on wooden stakes, as the tape
     # concrete_block: white concrete blocks spaced along the edge, by hand only too (export/concrete_blocks.py)
     kind: Literal[
-        "ditch", "guardrail", "parapet", "wall", "rockface", "wire_fence", "wooden_fence", "barbed_net",
-        "crowd_barrier_line", "tape_line", "barbed_wire", "safety_net", "concrete_block",
+        "ditch", "guardrail", "parapet", "wall", "rockface", "sidewalk", "wire_fence", "wooden_fence", "barbed_net",
+        "hedge", "crowd_barrier_line", "tape_line", "barbed_wire", "safety_net", "concrete_block",
     ]  # fmt: skip
     side: Literal["left", "right"]
     start: tuple[float, float]
@@ -448,6 +452,15 @@ class RoadsideRun(_Strict):
     offset_m: float | None = Field(default=None, ge=0.0, le=10.0)
     color: Literal["red", "green"] | None = None  # the tape only: all of it this (None: red and white)
     poles: Literal["branch", "post"] | None = None  # the barbed wire only: what it is strung on (None: branches)
+    # sidewalks only: NF P 98-302 curb profile ("t2": 14 cm, "a2": 6 cm mountable), optional CS2 concrete gutter,
+    # and interior fill material for closed traffic islands ("asphalt" default, "concrete", "grass")
+    profile: Literal["t2", "a2"] | None = None
+    gutter: bool | None = None
+    fill: Literal["asphalt", "concrete", "grass"] | None = None
+    # optional mixed/free 2D polyline ([lon, lat], >= 2 pts; >= 3 when closed=True) for runs that leave the road edge
+    # or form a closed loop (e.g. a traffic island / îlot)
+    line: list[tuple[float, float]] | None = None
+    closed: bool | None = None
 
     @model_validator(mode="after")
     def _how_far(self):
@@ -455,6 +468,16 @@ class RoadsideRun(_Strict):
             raise ValueError(f"{self.kind} has no color: only tape_line")
         if self.poles is not None and self.kind != "barbed_wire":
             raise ValueError(f"{self.kind} has no poles: only barbed_wire")
+        if (self.profile is not None or self.gutter is not None or self.fill is not None) and self.kind != "sidewalk":
+            raise ValueError(f"{self.kind} has no profile/gutter/fill: only sidewalk")
+        if self.line is not None:
+            if self.kind == "ditch":
+                raise ValueError("ditch runs must follow the road (no free line)")
+            need = 3 if self.closed else 2
+            if len(self.line) < need:
+                raise ValueError(f"{self.kind}: line needs at least {need} points")
+        elif self.closed:
+            raise ValueError(f"{self.kind}: closed requires line")
         if self.offset_m is not None:
             if self.kind == "tape_line":
                 self.offset_m = min(self.offset_m, TAPE_MOST)
@@ -510,10 +533,24 @@ class RoadsideConfig(_Strict):
         return self.enabled or bool(self.runs)
 
 
+ROAD_LINE_TRACKS: tuple[str, ...] = ("left", "centre", "right")
+ROAD_LINE_STYLES: tuple[str, ...] = ("solid", "dashed", "t2", "t3")
+
+
+class RoadLineRun(_Strict):
+    """One painted line stretch along the stage road ([road_lines] runs): editable, splittable on the map."""
+
+    track: Literal["left", "centre", "right"]
+    style: Literal["solid", "dashed", "t2", "t3"] = "solid"
+    start: tuple[float, float]  # [lon, lat]
+    end: tuple[float, float]  # [lon, lat]
+
+
 class RoadLinesConfig(_Strict):
     """Painted lines on the road (export/road_lines.py), on its TarmacSmooth stretches only: a continuous white line
     along each edge (broken where a side road leaves) and, where the road is wide enough, a centre line: dashed, solid
-    through tight bends (auto). Drawn by the builder in a paint texture; they drive as tarmac."""
+    through tight bends (auto). Drawn by the builder in a paint texture; they drive as tarmac.
+    When `runs` is set, those explicit stretches are used instead of the automatic rules (still gated by `enabled`)."""
 
     enabled: bool = True
     edges: bool = True  # along both edges, edge_inset_m in from them
@@ -524,6 +561,7 @@ class RoadLinesConfig(_Strict):
     edge_inset_m: float = Field(default=0.15, ge=0.0, le=0.5)  # the edge lines this far in from the edge
     dash_m: float = Field(default=3.5, gt=0)  # a dashed line: painted this long ...
     gap_m: float = Field(default=9.0, gt=0)  # ... then this long not
+    runs: list[RoadLineRun] | None = None
 
 
 # The app's choices for [scenery] max_distance_m: metres from the road's edge out to which trees and buildings are
@@ -533,17 +571,29 @@ SCENERY_DISTANCES: tuple[int, ...] = (15, 30, 60, 100, 150, 250)
 # reads (out to about 255 m at 240: several times the work of the near trees alone)
 SCENERY_FAR_TREES: tuple[int, int, int] = (100, 240, 10)
 SCENERY_CLEARANCE_M = 0.30  # the least room between the road's edge and any tree or building (the rule)
-SCENERY_PALETTES: tuple[str, ...] = ("auto", "mediterranean", "temperate", "boreal")
+SCENERY_PALETTES: tuple[str, ...] = ("auto", "mediterranean", "temperate", "bocage", "boreal")
 # the app's choices for [scenery] cover_band_m (m beyond the road's edge the grass reaches; the verge's 4 m always)
 SCENERY_COVER_BANDS: tuple[int, ...] = (6, 12, 25, 50)
 SCENERY_GRASS_DENSITIES: tuple[str, ...] = ("sparse", "normal", "dense")
 
 
+class BuildingOverride(_Strict):
+    """Manual override for a BD TOPO / LiDAR building in 3 · Props (matched by [lon, lat] centre)."""
+
+    at: tuple[float, float]
+    model: str | None = None  # library building id from catalog.toml
+    yaw_deg: float | None = None  # absolute yaw (deg, 0 = east, CCW), or None for auto
+    yaw_offset_deg: float = 0.0  # relative rotation tweak (e.g. 90, 180)
+    scale: float | None = Field(default=None, gt=0.2, le=4.0)
+    hide: bool = False
+
+
 class SceneryConfig(_Strict):
     """Trees and buildings beside the road, detected in a classified LiDAR point cloud (process/scenery.py) and placed
-    as objects in the Stage IR: trees as the game's own foliage meshes, buildings as boxes. Off unless enabled; built
-    only where the data is good enough (process/scenery.data_support: a classified point cloud with vegetation and
-    building classes); without a point cloud, trees only, from a map of tree heights (process/tree_heights.py)."""
+    as objects in the Stage IR: trees as the game's own foliage meshes, buildings as boxes or custom library .glb
+    models. Off unless enabled; built only where the data is good enough (process/scenery.data_support: a classified
+    point cloud with vegetation and building classes); without a point cloud, trees only, from a map of tree heights
+    (process/tree_heights.py)."""
 
     enabled: bool = False
     trees: bool = True
@@ -555,6 +605,16 @@ class SceneryConfig(_Strict):
     # IR's terrain corridor (250 m from the centre line), so they stand on the ground the game draws. 100 by default:
     # the scenery step reads the point cloud this far, so farther costs build time (SCENERY_FAR_TREES)
     far_trees_m: float = Field(default=100.0, ge=0.0, le=240.0)
+    # m beyond the road's edge within which custom-library buildings use detailed .glb models; farther out (up to
+    # far_buildings_m) they use lod_file if declared or a lightweight gable-roof volume (Option 2)
+    building_detail_m: float = Field(default=40.0, ge=0.0, le=250.0)
+    # m beyond the road's edge out to which simplified distant buildings are placed (0: cap at max_distance_m)
+    far_buildings_m: float = Field(default=120.0, ge=0.0, le=240.0)
+    # optional path to a personal .glb building library folder (contains catalog.toml); empty: auto-discover project /
+    # user Documents / bundled Normandy starter library
+    building_library: str = ""
+    # manual per-building overrides set in 3 · Props (choose model, rotate, scale, or hide)
+    building_overrides: list[BuildingOverride] = []
     # m: no tree (its crown) or building (its walls) nearer the road's edge than this; never under 0.30 m
     clearance_m: float = Field(default=SCENERY_CLEARANCE_M, ge=SCENERY_CLEARANCE_M, le=5.0)
     # % of the trees that are conifers where they come from a map of tree heights, which does not tell the kind
@@ -562,7 +622,7 @@ class SceneryConfig(_Strict):
     conifer_pct: float = Field(default=50.0, ge=0.0, le=100.0)
     # the game's trees, grasses and houses to draw them with (export/scenery.PALETTES, HOUSE_STYLES, GRASS_MIX); auto:
     # by the stage's country
-    palette: Literal["auto", "mediterranean", "temperate", "boreal"] = "auto"
+    palette: Literal["auto", "mediterranean", "temperate", "bocage", "boreal"] = "auto"
     # grass clumps, bushes and stones beside the road (decoration, driven through) and bare rock on the ground
     ground_cover: bool = True
     cover_band_m: float = Field(default=12.0, ge=2.0, le=50.0)  # m beyond the road's edge the grass and stones reach
@@ -582,6 +642,13 @@ class SceneryConfig(_Strict):
         """m from the road's edge the scenery step reads the far trees out to: far_trees_m, or 0 (none) without trees
         or within max_distance_m."""
         return self.far_trees_m if self.trees and self.far_trees_m > self.max_distance_m else 0.0
+
+    @property
+    def bld_reach_m(self) -> float:
+        """m from the road's edge out to which buildings are kept (max of max_distance_m and far_buildings_m)."""
+        if not self.buildings:
+            return 0.0
+        return max(self.max_distance_m, self.far_buildings_m)
 
 
 class ExportConfig(_Strict):
@@ -696,6 +763,51 @@ class StageVariant(_Strict):
         return self.label.strip() or self.name.replace("_", " ").capitalize()
 
 
+SERVICE_PARKS: tuple[str, ...] = (
+    "auto",
+    "AlsaceServicePark",
+    "MonteCarloServicePark",
+    "WalesServicePark",
+    "GreeceServicePark",
+    "SwedenServicePark",
+    "none",
+)
+# Measured from ACR game levels via `acr-ref service-park-survey`:
+# park -> (pad length along local +X m, pad width along local +Y m, target-point dx from pad centre, target-point dy)
+SERVICE_PARK_FOOTPRINTS: dict[str, tuple[float, float, float, float]] = {
+    "AlsaceServicePark": (568.0, 129.0, -223.0, -21.0),
+    "MonteCarloServicePark": (431.0, 206.0, -157.0, -33.0),
+    "WalesServicePark": (460.0, 93.0, -176.0, -12.0),
+    "GreeceServicePark": (464.0, 207.0, -140.0, -33.0),
+    "SwedenServicePark": (464.0, 207.0, -140.0, -33.0),
+}
+
+
+class ServiceParkConfig(_Strict):
+    """Service park style, manual pad centre [lon, lat] and compass heading (0 = North, CW) for the ACR builder."""
+
+    park: Literal[
+        "auto",
+        "AlsaceServicePark",
+        "MonteCarloServicePark",
+        "WalesServicePark",
+        "GreeceServicePark",
+        "SwedenServicePark",
+        "none",
+    ] = "auto"
+    at: tuple[float, float] | None = None
+    heading: float = Field(default=0.0, ge=0.0, lt=360.0)
+
+    @field_validator("at")
+    @classmethod
+    def _valid_at(cls, v: tuple[float, float] | None) -> tuple[float, float] | None:
+        if v is not None:
+            lon, lat = v
+            if not (-180.0 <= lon <= 180.0 and -90.0 <= lat <= 90.0):
+                raise ValueError(f"service_park.at: {lon}, {lat} is not a lon, lat")
+        return v
+
+
 class StageConfig(_Strict):
     schema_: Literal["acrmg/stage"] = Field(alias="schema")
     version: Literal[1]
@@ -721,6 +833,9 @@ class StageConfig(_Strict):
     planting: PlantingConfig = PlantingConfig()  # trees and shrubs planted by hand (core/planting.py)
     replay: ReplayConfig = ReplayConfig()  # the replay's cameras set by hand (core/replay.py)
     rally: RallyConfig = RallyConfig()  # the rally day: signs, tape, spectators (on by default; core/rally.py)
+    service_park: ServiceParkConfig = ServiceParkConfig()  # manual service park style, position and heading
+    terrain_edits: TerrainEditsConfig = TerrainEditsConfig()  # manual surface zones & terrain sculpting patches
+    road_feel: RoadFeelConfig = RoadFeelConfig()  # physical road micro-relief & FFB (LiDAR, crown/ruts, grain, defects)
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -1392,9 +1507,12 @@ def roadside_block(rs: dict) -> str:
             # a ditch's own depth and lining, a line's own distance from the road, when set
             extra = "".join(
                 f", {k} = {lit(r[k])}"
-                for k in ("depth_m", "finish", "offset_m", "color", "poles")
+                for k in ("depth_m", "finish", "offset_m", "color", "poles", "profile", "gutter", "fill", "closed")
                 if r.get(k) is not None
             )
+            if r.get("line"):
+                pts_txt = ", ".join(f"[{p[0]:.7f}, {p[1]:.7f}]" for p in r["line"])
+                extra += f", line = [{pts_txt}]"
             block += f'  {{ kind = "{r["kind"]}", side = "{r["side"]}", {ends}{extra} }},\n'
         block += "]\n" if runs else ""
     return block + "\n"
@@ -1411,7 +1529,28 @@ def road_lines_block(rl: dict) -> str:
         return ("true" if v else "false") if isinstance(v, bool) else json.dumps(v) if isinstance(v, str) else repr(v)
 
     head = "[road_lines]  # painted lines on the tarmac: edges, a centre line (docs/stage-format.md)\n"
-    return head + "".join(f"{k} = {lit(v)}\n" for k, v in rl.items()) + "\n"
+    runs = rl.get("runs")
+    block = head + "".join(f"{k} = {lit(v)}\n" for k, v in rl.items() if k != "runs")
+    if runs is not None:
+        block += "runs = [\n" if runs else "runs = []\n"
+        for r in runs:
+            ends = ", ".join(f"{k} = [{r[k][0]:.7f}, {r[k][1]:.7f}]" for k in ("start", "end"))
+            block += f'  {{ track = "{r["track"]}", style = "{r.get("style", "solid")}", {ends} }},\n'
+        block += "]\n" if runs else ""
+    return block + "\n"
+
+
+def set_road_line_runs(text: str, runs: list[dict] | None) -> str:
+    """Stage-file text with [road_lines] runs set ({track, style, start, end}), or dropped (None: back to auto)."""
+    from ..process.route_import import replace_blocks
+
+    rl = dict(tomllib.loads(text).get("road_lines") or {"enabled": True})
+    rl.pop("runs", None)
+    if runs is not None:
+        rl["runs"] = [RoadLineRun(**r).model_dump() for r in runs]
+        if runs:
+            rl["enabled"] = True
+    return replace_blocks(text, {"road_lines": road_lines_block(rl)})
 
 
 def set_roadside_runs(text: str, runs: list[dict] | None) -> str:
@@ -1471,9 +1610,33 @@ def read_scenery(text: str) -> dict:
         raise StageError(f"[scenery]: {e}") from None
 
 
+def _scenery_toml_val(v) -> str:
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return json.dumps(v)
+    return repr(v)
+
+
+def _override_line(o: dict) -> str:
+    parts = [f"at = [{o['at'][0]:.7f}, {o['at'][1]:.7f}]"]
+    if o.get("model"):
+        parts.append(f"model = {json.dumps(o['model'])}")
+    if o.get("yaw_deg") is not None:
+        parts.append(f"yaw_deg = {round(float(o['yaw_deg']), 1)}")
+    if o.get("yaw_offset_deg"):
+        parts.append(f"yaw_offset_deg = {round(float(o['yaw_offset_deg']), 1)}")
+    if o.get("scale") is not None:
+        parts.append(f"scale = {round(float(o['scale']), 3)}")
+    if o.get("hide"):
+        parts.append("hide = true")
+    return "  { " + ", ".join(parts) + " },\n"
+
+
 def set_scenery(text: str, change: dict) -> str:
-    """Stage-file text with [scenery] keys changed (enabled, trees, buildings, max_distance_m, clearance_m; the others
-    stay). Checked as the build checks them: e.g. a clearance under 0.30 m is refused."""
+    """Stage-file text with [scenery] keys changed (enabled, trees, buildings, max_distance_m, clearance_m,
+    building_detail_m, far_buildings_m, building_library, building_overrides; the others stay). Checked as the build
+    checks them: e.g. a clearance under 0.30 m is refused."""
     from ..process.route_import import replace_blocks
 
     unknown = set(change) - set(SceneryConfig.model_fields)
@@ -1484,12 +1647,49 @@ def set_scenery(text: str, change: dict) -> str:
         cur = SceneryConfig(**cur).model_dump()
     except ValueError as e:
         raise StageError(f"[scenery]: {e}") from None
-    block = (
-        "[scenery]  # trees and buildings from the LiDAR, placed beside the road (docs/stage-format.md)\n"
-        + "".join(f"{k} = {('true' if v else 'false') if isinstance(v, bool) else repr(v)}\n" for k, v in cur.items())
-        + "\n"
-    )
-    return replace_blocks(text, {"scenery": block})
+    ovs = cur.pop("building_overrides", [])
+    lines = ["[scenery]  # trees and buildings from the LiDAR, placed beside the road (docs/stage-format.md)\n"]
+    for k, v in cur.items():
+        if k == "building_library" and not v:
+            continue
+        lines.append(f"{k} = {_scenery_toml_val(v)}\n")
+    if ovs:
+        lines.append("building_overrides = [\n" + "".join(_override_line(o) for o in ovs) + "]\n")
+    lines.append("\n")
+    return replace_blocks(text, {"scenery": "".join(lines)})
+
+
+def read_service_park(text: str) -> dict:
+    """The stage file's [service_park] table with defaults."""
+    raw = tomllib.loads(text).get("service_park") or {}
+    return ServiceParkConfig(**raw).model_dump()
+
+
+def set_service_park(text: str, change: dict) -> str:
+    """Stage-file text with [service_park] keys updated (all defaults -> block removed)."""
+    from ..process.route_import import replace_blocks
+
+    unknown = set(change) - set(ServiceParkConfig.model_fields)
+    if unknown:
+        raise StageError(f"[service_park]: unknown keys {sorted(unknown)}")
+    cur = read_service_park(text) | change
+    if cur.get("heading") is not None:
+        cur["heading"] = round(float(cur["heading"]) % 360.0, 1) % 360.0
+    try:
+        cur = ServiceParkConfig(**cur).model_dump()
+    except ValueError as e:
+        raise StageError(f"[service_park]: {e}") from None
+    if cur["park"] == "auto" and cur["at"] is None:
+        return replace_blocks(text, {"service_park": ""})
+    lines = ["[service_park]  # service park style, manual pad centre and heading\n"]
+    if cur["park"] != "auto":
+        lines.append(f'park = "{cur["park"]}"\n')
+    if cur["at"] is not None:
+        lon, lat = cur["at"]
+        lines.append(f"at = [{lon:.7f}, {lat:.7f}]\n")
+        lines.append(f"heading = {cur['heading']:.1f}\n")
+    lines.append("\n")
+    return replace_blocks(text, {"service_park": "".join(lines)})
 
 
 def install_block(inst: dict) -> str:
@@ -1802,6 +2002,9 @@ TERRAIN_TABLES = (
     "rally",
     "variants",  # 1 · Route's: kept with them until Save
     "replay",
+    "service_park",
+    "terrain_edits",
+    "road_feel",
 )  # the stage file's tables the Terrain step edits
 
 

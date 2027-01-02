@@ -35,11 +35,18 @@ def view(stage, drive: str | None = None) -> dict:
     other variants' own as `others` (seen faded); StageError: no such variant."""
     cfg, country = stage.config.rally, stage.config.location.country
     path = manifest.layer_path(stage.area, "centreline")
+    from .building_library import BuildingLibrary
+
+    lib = BuildingLibrary.discover(stage, stage.config.scenery.building_library.strip())
+    b_catalog = lib.catalog_summary()
+    models_map = {k: {m: list(c) for m, c in v.items()} for k, v in MODELS.items()}
+    models_map["custom_building"] = {b["id"]: [] for b in b_catalog}
     out = {
         "built": path is not None and path.exists(),
         "config": {k: getattr(cfg, k) for k in SETTINGS},
         "groups": {k: list(v) for k, v in GROUPS.items()},
-        "models": {k: {m: list(c) for m, c in v.items()} for k, v in MODELS.items()},
+        "models": models_map,
+        "building_catalog": b_catalog,
         # the ambulance's without a model; own: the country's, so there is nothing to choose
         "livery": {"model": livery_of(country), "own": country in OWN_LIVERY},
         "most_spectators": MAX_SPECTATORS,
@@ -165,5 +172,5 @@ def clean(objects) -> list[dict] | None:
     """Objects as the map sends them, only the stage file's keys."""
     if objects is None:
         return None
-    keys = ("kind", "at", "heading", "line", "color", "model", "group")
+    keys = ("kind", "at", "heading", "line", "color", "model", "scale", "gap_m", "length_m", "side", "group")
     return [{k: o[k] for k in keys if o.get(k) is not None} for o in json.loads(json.dumps(objects))]

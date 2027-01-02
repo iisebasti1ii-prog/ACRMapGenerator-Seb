@@ -241,6 +241,8 @@ def code_looks() -> dict[str, str]:
             out[code] = "rock"
         elif m == "road_line":
             out[code] = PAINT
+        elif m in ("gravel_cut_hard", "gravel_cut_fine"):
+            out[code] = GRAVEL
     return out
 
 

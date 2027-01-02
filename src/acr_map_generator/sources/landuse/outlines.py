@@ -95,6 +95,12 @@ class LandUseMap:
         layer = self._by_name(feature["layer"])
         return layer is not None and feature["type"] in layer.unsure
 
+    def tree_kind(self, feature: dict) -> str | None:
+        return None
+
+    def is_hedge(self, feature: dict) -> bool:
+        return False
+
     def answers(self, bbox: Box, crs: str, timeout: float = 30.0) -> bool:
         """Every layer is asked, for one object: a layer renamed, or failing alone, fails the whole Fetch."""
         try:

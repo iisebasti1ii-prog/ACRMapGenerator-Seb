@@ -63,6 +63,30 @@ VEGETATION = {
     "Zone arborée": "forest",
     "Mangrove": "",
 }
+# BD TOPO zone_de_vegetation and BD Forêt V2 formation_vegetale -> tree kind for process/scenery.py ("mixed":
+# broadleaf/conifer mix). Kept apart from VEGETATION so Haie stays "" for ground_classes.py.
+VEG_TREE_KINDS = {
+    "Bois": "broadleaf",
+    "Forêt fermée de feuillus": "broadleaf",
+    "Forêt fermée de conifères": "conifer",
+    "Forêt fermée mixte": "mixed",
+    "Peupleraie": "broadleaf",
+    "Forêt ouverte": "broadleaf",
+    "Lande ligneuse": "broadleaf",
+    "Haie": "broadleaf",
+    "Verger": "orchard",
+    "Vigne": "orchard",
+}
+FOREST_TREE_KINDS = {
+    "Forêt fermée feuillus": "broadleaf",
+    "Forêt ouverte feuillus": "broadleaf",
+    "Peupleraie": "broadleaf",
+    "Lande": "broadleaf",
+    "Forêt fermée conifères": "conifer",
+    "Forêt ouverte conifères": "conifer",
+    "Forêt fermée mixte": "mixed",
+    "Forêt ouverte mixte": "mixed",
+}
 # BD Forêt V2, `tfv_g11`: only its grassland, which the BD TOPO has not; the rest of it is in the BD TOPO, newer
 FOREST_MAP = {
     "Formation herbacée": "meadow",
@@ -214,6 +238,16 @@ class FranceIgn(WfsLandUse):
         Layer("BDTOPO_V3:cimetiere", "cleabs", "", {"": "yard"}, level=10),
     )
     timeouts = ((10, 20), (10, 60))
+
+    def tree_kind(self, feature: dict) -> str | None:
+        if feature["layer"] == "zone_de_vegetation":
+            return VEG_TREE_KINDS.get(feature["type"])
+        if feature["layer"] == "formation_vegetale":
+            return FOREST_TREE_KINDS.get(feature["type"])
+        return None
+
+    def is_hedge(self, feature: dict) -> bool:
+        return feature["layer"] == "zone_de_vegetation" and feature["type"] == "Haie"
 
 
 class ReunionIgn(FranceIgn):

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import struct
+from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
@@ -105,9 +106,20 @@ def write_glb(
         f.write(struct.pack("<I4s", len(bin_), b"BIN\0") + bin_)
 
 
-def write_glb_meshes(path: Path, meshes: dict[str, tuple]) -> None:
-    """Several meshes, one node each, named by key: name -> (positions (n, 3), normals (n, 3), triangles (m, 3),
-    material name[, UVs (n, 2)]). Positions in the glTF frame (Y-up, metres)."""
+@dataclass(frozen=True)
+class TexturedMesh:
+    """Multi-material mesh with TEXCOORD_0 UVs for write_glb_meshes (glTF frame: Y-up, metres)."""
+
+    positions: np.ndarray  # (n, 3) float32
+    normals: np.ndarray  # (n, 3) float32
+    uvs: np.ndarray | None  # (n, 2) float32 or None
+    primitives: dict[str, np.ndarray]  # material name -> (m, 3) uint32 triangle indices
+
+
+def write_glb_meshes(path: Path, meshes: dict[str, tuple | TexturedMesh]) -> None:
+    """Several meshes, one node each, named by key: either a 4/5-tuple (positions (n, 3), normals (n, 3),
+    triangles (m, 3), material name[, UVs (n, 2)]) or a TexturedMesh (with optional TEXCOORD_0 and multiple
+    material primitives). Positions in the glTF frame (Y-up, metres)."""
     blobs: list[bytes] = []
     views: list[dict] = []
     accessors: list[dict] = []
@@ -125,9 +137,20 @@ def write_glb_meshes(path: Path, meshes: dict[str, tuple]) -> None:
 
     materials: dict[str, int] = {}
     nodes, gmeshes = [], []
-    for name, (pos, nrm, tri, mat, *uv) in meshes.items():
-        pos = np.asarray(pos, dtype=np.float32)
-        idx = np.asarray(tri, dtype=np.uint32).ravel()
+    for name, entry in meshes.items():
+        if isinstance(entry, TexturedMesh):
+            pos = np.asarray(entry.positions, dtype=np.float32)
+            nrm = np.asarray(entry.normals, dtype=np.float32)
+            uv = np.asarray(entry.uvs, dtype=np.float32) if entry.uvs is not None else None
+            prims_in = entry.primitives
+        else:
+            pos_, nrm_, tri_, mat_, *uv_ = entry
+            pos = np.asarray(pos_, dtype=np.float32)
+            nrm = np.asarray(nrm_, dtype=np.float32)
+            uv = np.asarray(uv_[0], dtype=np.float32) if uv_ else None
+            prims_in = {mat_: np.asarray(tri_, dtype=np.uint32)}
+        if not len(pos):
+            continue
         attrs = {
             "POSITION": add(
                 pos,
@@ -141,32 +164,38 @@ def write_glb_meshes(path: Path, meshes: dict[str, tuple]) -> None:
                 },
             ),
             "NORMAL": add(
-                np.asarray(nrm, dtype=np.float32),
+                nrm,
                 ARRAY_BUFFER,
                 {"componentType": FLOAT, "count": len(pos), "type": "VEC3"},
             ),
         }
-        if uv:
+        if uv is not None and len(uv) == len(pos):
             attrs["TEXCOORD_0"] = add(
-                np.asarray(uv[0], dtype=np.float32),
+                uv,
                 ARRAY_BUFFER,
                 {"componentType": FLOAT, "count": len(pos), "type": "VEC2"},
             )
-        a_idx = add(
-            idx,
-            ELEMENT_ARRAY_BUFFER,
-            {
-                "componentType": UINT32,
-                "count": len(idx),
-                "type": "SCALAR",
-                "min": [int(idx.min())],
-                "max": [int(idx.max())],
-            },
-        )
-        m = materials.setdefault(mat, len(materials))
-        gmeshes.append(
-            {"name": name, "primitives": [{"attributes": attrs, "indices": a_idx, "material": m, "mode": 4}]}
-        )
+        prims = []
+        for mat, tri in prims_in.items():
+            idx = np.asarray(tri, dtype=np.uint32).ravel()
+            if not len(idx):
+                continue
+            a_idx = add(
+                idx,
+                ELEMENT_ARRAY_BUFFER,
+                {
+                    "componentType": UINT32,
+                    "count": len(idx),
+                    "type": "SCALAR",
+                    "min": [int(idx.min())],
+                    "max": [int(idx.max())],
+                },
+            )
+            m = materials.setdefault(mat, len(materials))
+            prims.append({"attributes": attrs, "indices": a_idx, "material": m, "mode": 4})
+        if not prims:
+            continue
+        gmeshes.append({"name": name, "primitives": prims})
         nodes.append({"name": name, "mesh": len(gmeshes) - 1})
 
     gltf = {

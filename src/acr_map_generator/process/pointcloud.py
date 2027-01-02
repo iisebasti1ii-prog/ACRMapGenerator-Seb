@@ -120,7 +120,10 @@ def level_files(ints: list[np.ndarray], dists: list[np.ndarray]) -> list[np.ndar
 
 def scenery_band(cfg) -> float:
     """m either side of the line that the scenery step reads the points in ([scenery] cfg)."""
-    far = cfg.far_trees_m if cfg.trees else 0.0  # as process/scenery reads the far trees
+    far = max(
+        cfg.far_trees_m if cfg.trees else 0.0,
+        getattr(cfg, "far_buildings_m", 0.0) if getattr(cfg, "buildings", False) else 0.0,
+    )
     return SCENERY_SLACK + max(cfg.max_distance_m, far) + MARGIN + PAD
 
 

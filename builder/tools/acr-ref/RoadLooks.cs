@@ -101,11 +101,16 @@ internal static class RoadLooks
             for (int i = 0; i < segs.Count; i++) if (a < segs[i].to) return i;
             return segs.Count - 1;
         }
+        var paintCodes = cfg["road"].TryGetValue("paint_codes", out var pcVal) && pcVal is object[] pcArr
+            ? pcArr.OfType<string>().ToHashSet()
+            : new HashSet<string>();
         var styleOf = new string?[triCodes.Count];
         var codesOf = new Dictionary<string, SortedSet<string>>();
         for (int t = 0; t < triCodes.Count; t++)
         {
-            var st = along is not null && !double.IsNaN(along[t]) ? StyleOfSeg(SegAt(along[t])) : StyleOfKind(KindOf(pm.GetValueOrDefault(triCodes[t])));
+            var st = along is not null && !double.IsNaN(along[t])
+                ? StyleOfSeg(SegAt(along[t]))
+                : paintCodes.Contains(triCodes[t]) ? null : StyleOfKind(KindOf(pm.GetValueOrDefault(triCodes[t])));
             if (st is null) continue;
             styleOf[t] = st;
             (codesOf.TryGetValue(st, out var set) ? set : codesOf[st] = new SortedSet<string>()).Add(triCodes[t]);

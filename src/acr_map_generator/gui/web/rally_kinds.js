@@ -23,11 +23,17 @@ const RALLY = {
   medical_point: { name: "Medical point", plural: "Medical points", color: "#42a5f5" },
   tape: { name: "Tape", plural: "Tapes", color: "#e53935", casing: "#ffffff" },
   crowd_barrier: { name: "Crowd barrier", plural: "Crowd barriers", color: "#e0e0e0", casing: "#424242" },
+  bocage_hedge: { name: "Bocage hedgerow", plural: "Bocage hedgerows", color: "#43a047", casing: "#1b5e20" },
+  gravel_cut: { name: "Gravel apex cut", plural: "Gravel apex cuts", color: "#bcaaa4", casing: "#5d4037" },
+  power_line: { name: "Power line (with wires)", plural: "Power lines", color: "#ffca28", casing: "#263238" },
+  road_marking: { name: "Road marking (STOP / Yield / Crosswalk)", plural: "Road markings", color: "#f5f5f5", casing: "#37474f" },
   no_public: { name: "No-public sign", plural: "No-public signs", color: "#ba68c8", size: [0.5, 0.1] },
   junction_arrow: { name: "Junction arrow", plural: "Junction arrows", color: "#f4793a", size: [0.53, 0.1] },
   distance_sign: { name: "Distance board", plural: "Distance boards", color: "#f2f2f2", size: [0.48, 0.1] },
   jump_measure: { name: "Jump measure", plural: "Jump measures", color: "#f2f2f2", size: [0.35, 0.1] },
   corner_cut: { name: "Corner cut pole", plural: "Corner cut poles", color: "#d32f2f", size: [0.28, 0.28] },
+  curve_marker: { name: "Curve marker (J1/J4)", plural: "Curve markers", color: "#1565c0", size: [0.8, 0.2] },
+  french_sign: { name: "French road sign", plural: "French road signs", color: "#d32f2f", size: [0.8, 0.2] },
   canopy_tent: { name: "Canopy tent", plural: "Canopy tents", color: "#f2f2f2", size: [4.2, 4.2] },
   plastic_barrier: { name: "Plastic barrier", plural: "Plastic barriers", color: "#eceff1", size: [1.52, 0.54] },
   hay_bale: { name: "Wrapped bale, lying", plural: "Wrapped bales, lying", color: "#4a4d50", size: [1.5, 1.75], upright: "hay_bale_standing" },
@@ -45,6 +51,14 @@ const RALLY = {
   chevron_left: { name: "Chevron board ◄", plural: "Chevron boards ◄", color: "#e53935", size: [0.9, 0.1], other: "chevron_right" },
   chevron_right: { name: "Chevron board ►", plural: "Chevron boards ►", color: "#e53935", size: [0.9, 0.1], other: "chevron_left" },
   cone: { name: "Cone", plural: "Cones", color: "#ff7043", size: [0.34, 0.34] },
+  power_pole: { name: "Power pole", plural: "Power poles", color: "#6d4c41", size: [0.6, 0.6] },
+  bus_stop: { name: "Bus stop", plural: "Bus stops", color: "#78909c", size: [4.8, 3.0] },
+  wayside_cross: { name: "Wayside cross", plural: "Wayside crosses", color: "#90a4ae", size: [2.4, 1.8] },
+  farm_gate: { name: "Field gate", plural: "Field gates", color: "#8d6e63", size: [4.5, 0.4] },
+  wood_stack: { name: "Wood stack", plural: "Wood stacks", color: "#795548", size: [2.0, 1.3] },
+  straw_stack: { name: "Straw stack", plural: "Straw stacks", color: "#d4a94a", size: [4.4, 4.4] },
+  trailer: { name: "Farm trailer", plural: "Farm trailers", color: "#607d8b", size: [2.6, 4.8] },
+  custom_building: { name: "Custom building (.glb)", plural: "Custom buildings", color: "#8d6e63", size: [11.0, 7.0] },
   spectator: { name: "Spectator", plural: "Spectators", color: "#ffd54f", size: [0.5, 0.3] },
   spectator_group: { name: "Spectator group", plural: "Spectator groups", color: "#ffd54f" }, // the tool's only: spectators and a tape (rally_groups.js)
 };
@@ -73,7 +87,10 @@ const RALLY_CATEGORIES = {
   chicane: { color: "#fb8c00", kinds: ["bale_left", "bale_right", "chevron_left", "chevron_right", "cone", "hay_bale", "hay_bale_standing", "straw_bale", "straw_bale_standing"] },
   vehicles: { color: "#546e7a", kinds: ["ambulance", "intervention_car", "service_car", "parked_car", "crew_van", "recovery_tractor"] },
   spectators: { color: "#fbc02d", ink: "#212121", kinds: ["spectator_group", "spectator"] },
-  lines: { color: "#c62828", kinds: ["tape", "crowd_barrier"] },
+  road_signs: { color: "#1565c0", kinds: ["curve_marker", "french_sign"] },
+  rural: { color: "#5d4037", kinds: ["power_pole", "bus_stop", "wayside_cross", "farm_gate", "wood_stack", "straw_stack", "trailer"] },
+  buildings: { color: "#6d4c41", kinds: ["custom_building"] },
+  lines: { color: "#c62828", kinds: ["tape", "crowd_barrier", "bocage_hedge", "gravel_cut", "power_line", "road_marking"] },
   trees: { color: "#2e7d32", kinds: ["tree_broadleaf", "tree_conifer", "tree_shrub"] }, // not the rally day's: planting.js
 };
 for (const c of Object.values(RALLY_CATEGORIES)) c.ink = c.ink || "#fff";
@@ -97,8 +114,8 @@ const rallyCategory = (kind) => Object.keys(RALLY_CATEGORIES).find((c) => RALLY_
 const TAPE_COLORS = { "": "#d50000", red: "#b71c1c", green: "#2e7d32" };
 // drawn as a line, point by point (core/rally.py LINES); the others are put at a place
 const RALLY_LINES = RALLY_CATEGORIES.lines.kinds;
-const RALLY_BY_HAND = ["chicane", "crowd_barriers", "parked"]; // the groups no rule places (core/rally.py BY_HAND)
-const RALLY_ROUND = ["bale_left", "bale_right", "cone", "spectator", "corner_cut", "hay_bale_standing", "straw_bale_standing"];
+const RALLY_BY_HAND = ["chicane", "crowd_barriers", "parked", "bocage_lines", "road_markings", "french_signs", "rural", "buildings"]; // the groups no rule places (core/rally.py BY_HAND)
+const RALLY_ROUND = ["bale_left", "bale_right", "cone", "spectator", "corner_cut", "hay_bale_standing", "straw_bale_standing", "power_pole"];
 const RALLY_CARS = RALLY_CATEGORIES.vehicles.kinds;
 // the vehicles from above, in a box of 24 x 60 stretched to their size, the nose up: a car's body, its windows all
 // round (cabin) and the roof in them
@@ -133,6 +150,12 @@ const RALLY_MODELS = {
   cargo: { size: [2.48, 6.08], top: "van" },
   passenger: { size: [2.48, 6.08], top: "van" },
   tractor: { size: [2.72, 5.44], top: "tractor" },
+  livestock: { size: [2.6, 4.6] },
+  flatbed: { size: [2.0, 7.2] },
+  tank: { size: [3.8, 1.8] },
+  small: { size: [1.2, 1.3] },
+  wide: { size: [3.2, 1.3] },
+  alsace: { size: [2.3, 0.3] },
 };
 const RALLY_PAINT = { white: "#f2f2f2", gray: "#757f81", black: "#26282a", blue: "#1f5f99", red: "#a82020", beige: "#b5a78f", brown: "#5d3b17", yellow: "#e8b82b", green: "#1b6b2a", orange: "#f4793a" };
 // the junction arrow's ways (core/rally.py MODELS), as a badge shows them
@@ -144,11 +167,16 @@ const RALLY_GROUPS = {
   points: "radio_point",
   tape: "tape",
   crowd_barriers: "crowd_barrier",
+  bocage_lines: "bocage_hedge",
+  road_markings: "road_marking",
   no_public: "no_public",
   course: "junction_arrow",
+  french_signs: "curve_marker",
   barriers: "plastic_barrier",
   vehicles: "ambulance",
   parked: "parked_car",
+  rural: "bus_stop",
+  buildings: "custom_building",
   chicane: "bale_left",
   public: "spectator",
 };
@@ -224,6 +252,69 @@ const RALLY_PICTURE = {
       '<path class="bar" d="' +
       [76, 118].map((x) => `M${x} 61v-19q0-2 2-2h36q2 0 2 2v19M${x} 59h40` + Array.from({ length: 13 }, (_, i) => `M${x + 3 + i * 3} 42v17`).join("") + `M${x - 3} 62h6M${x + 37} 62h6`).join("") +
       '"/>',
+  ],
+  bocage_hedge: [
+    "Free organic bocage hedgerow made of overlapping native bushes along the line you draw, anywhere on the map. Drive-through",
+    RP_GROUND +
+      '<circle cx="82" cy="48" r="14" fill="#2e7d32"/><circle cx="102" cy="42" r="18" fill="#388e3c"/><circle cx="124" cy="47" r="15" fill="#2e7d32"/><circle cx="142" cy="50" r="12" fill="#43a047"/>',
+  ],
+  gravel_cut: [
+    "Loose gravel and dirty apex stones scattered along the line you draw on a corner cut. Drive-through",
+    RP_GROUND +
+      '<ellipse cx="100" cy="59" rx="34" ry="5" fill="#8d6e63" opacity=".55"/>' +
+      [74, 83, 91, 98, 106, 114, 122, 88, 103, 118].map((x, i) => `<circle cx="${x}" cy="${i < 7 ? 59 : 56}" r="${i % 2 ? 2.1 : 1.5}" fill="#d7ccc8" stroke="#5d4037" stroke-width=".6"/>`).join(""),
+  ],
+  power_line: [
+    "Power poles along the line you draw (every 45 m at most), connected automatically by hanging electric wires",
+    RP_GROUND +
+      '<path d="M80 62V16M140 62V16M73 20h14M133 20h14" stroke="#5d4037" stroke-width="2.6"/>' +
+      '<path d="M74 20Q110 34 146 20M86 24Q110 37 134 24" fill="none" stroke="#263238" stroke-width="1.4"/>',
+  ],
+  road_marking: [
+    "Transversal white road marking drawn with two clicks (length and orientation): STOP bar, yield dashed line, or pedestrian crosswalk with configurable spacing and stripe length",
+    RP_GROUND +
+      '<rect x="6" y="54" width="60" height="6" fill="#eceae2" stroke="#455a64" stroke-width=".6"/>' +
+      '<rect x="78" y="54" width="10" height="6" fill="#eceae2"/><rect x="94" y="54" width="10" height="6" fill="#eceae2"/><rect x="110" y="54" width="10" height="6" fill="#eceae2"/><rect x="126" y="54" width="10" height="6" fill="#eceae2"/>',
+  ],
+  curve_marker: [
+    "French curve markers J1 and J4 (models on its card). The car knocks them over",
+    RP_GROUND + '<rect x="97" y="34" width="6" height="28" fill="#fff" stroke="#222" stroke-width=".7"/><rect x="97" y="42" width="6" height="5" fill="#1565c0"/>',
+  ],
+  french_sign: [
+    "French road signs (turns, narrow road, bump, slippery, stop, 30/50/70, mile marker — chosen on its card). The car knocks them over",
+    RP_GROUND + '<path d="M99 35h2v27h-2z" fill="#78909c"/><path d="M100 18l12 20H88z" fill="#fff" stroke="#d32f2f" stroke-width="2.4"/>',
+  ],
+  power_pole: [
+    "Single utility pole (wood, tall concrete, cross-arm or Wales — chosen on its card). Solid",
+    RP_GROUND + '<path d="M98 62V10h4v52zM86 16h28" stroke="#5d4037" stroke-width="2.4" fill="none"/>',
+  ],
+  bus_stop: [
+    "Rural French bus shelter (4.8 × 3.0 m). Solid",
+    RP_GROUND + '<path d="M72 62V30h56v32M72 30l56 0" stroke="#455a64" stroke-width="2" fill="#cfd8dc" opacity=".8"/><path d="M68 30h64v-4H68z" fill="#546e7a"/>',
+  ],
+  wayside_cross: [
+    "Traditional stone wayside cross (calvaire, 4.5 m tall). Solid",
+    RP_GROUND + '<path d="M88 62h24v-6H88zM93 56h14v-10H93z" fill="#b0bec5" stroke="#455a64"/><path d="M98 46V12h4v34zM88 24h24v4H88z" fill="#cfd8dc" stroke="#455a64"/>',
+  ],
+  farm_gate: [
+    "Field / farm gate (metal, wooden or Alsace — chosen on its card). Solid",
+    RP_GROUND + '<path d="M70 62V36M130 62V36M70 40h60M70 48h60M70 56h60M70 40l60 16" stroke="#8d6e63" stroke-width="2.2" fill="none"/>',
+  ],
+  wood_stack: [
+    "Stacked firewood (small or wide — chosen on its card). Solid",
+    RP_GROUND + '<rect x="78" y="34" width="44" height="28" fill="#8d6e63" stroke="#4e342e"/><path d="M78 41h44M78 48h44M78 55h44" stroke="#4e342e" stroke-width="1"/>',
+  ],
+  straw_stack: [
+    "Large stack of straw bales (4.4 × 4.4 m). Solid",
+    RP_GROUND + '<rect x="74" y="38" width="52" height="24" fill="#d4a94a" stroke="#7a5a1c"/><path d="M80 38l10-12h20l10 12z" fill="#e0b85a" stroke="#7a5a1c"/>',
+  ],
+  trailer: [
+    "Farm trailer (livestock, flatbed or tank — chosen on its card). Solid",
+    RP_GROUND + '<rect x="76" y="30" width="44" height="24" rx="2" fill="#90a4ae" stroke="#37474f"/><path d="M120 48h14" stroke="#37474f" stroke-width="2"/><circle cx="90" cy="56" r="6" fill="#263238"/><circle cx="108" cy="56" r="6" fill="#263238"/>',
+  ],
+  custom_building: [
+    "Custom .glb building from your library (Normandy starter pack or Documents/ACR Map Generator/library/buildings): auto-hides overlapping BD TOPO buildings. Solid",
+    RP_GROUND + '<path d="M74 62V36h52v26z" fill="#b8aa96" stroke="#4e342e"/><path d="M70 37L100 18l30 19z" fill="#455a64" stroke="#263238"/><rect x="95" y="46" width="10" height="16" fill="#5d4037"/><rect x="80" y="42" width="9" height="9" fill="#37474f"/><rect x="111" y="42" width="9" height="9" fill="#37474f"/>',
   ],
   no_public: ["No spectators here", `${RP_GROUND}<path d="M100 40v22" stroke="#8d6e3f" stroke-width="2"/><g transform="translate(100 34)">${RP.no}</g>`],
   junction_arrow: [

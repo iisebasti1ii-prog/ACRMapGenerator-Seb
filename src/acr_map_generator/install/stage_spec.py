@@ -202,6 +202,13 @@ def marshals(st: Stage) -> bool:
     return marshals_on(st.config.rally)
 
 
+def service_park(st: Stage) -> str | None:
+    """The stage file's [service_park] park choice (None when 'auto', else e.g. 'AlsaceServicePark' or 'none')."""
+    sp = getattr(st.config, "service_park", None)
+    park = sp.park if sp is not None else "auto"
+    return None if park == "auto" else park
+
+
 def crowd(st: Stage) -> str | None:
     """The season the stage's living crowd is dressed for (gen-ir-spec.ps1 -Crowd), or None: no spectators, or still ones
     ([rally] living_crowd off). Read at the install, as the marshals. Winter on a snowy road and summer with Greece's
@@ -410,6 +417,7 @@ def spec_args(
     marshals: bool = False,
     crowd: str | None = None,
     art: tuple[Path | None, dict] | None = None,
+    service_park: str | None = None,
 ) -> list[str]:
     """gen-ir-spec.ps1's arguments for a stage; time_zone: the legal time of its sky (sky_time_zone); style: its road
     look (road_style); out_dir: where the spec is written (specs_dir); styles: the other surface kinds' looks
@@ -480,5 +488,7 @@ def spec_args(
         args.append("-Marshals")
     if crowd:
         args += ["-Crowd", crowd]
+    if service_park:
+        args += ["-ServicePark", service_park]
     args.append("-ReplayCameras")  # always: without it the replay's cameras stay beside the host level's road (#2)
     return args

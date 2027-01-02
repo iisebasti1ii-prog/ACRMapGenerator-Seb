@@ -27,6 +27,10 @@ def test_scenery_choices_before_and_after_the_stage_file(tmp_path, monkeypatch):
         "buildings": True,
         "max_distance_m": 60.0,
         "far_trees_m": 100.0,
+        "building_detail_m": 40.0,
+        "far_buildings_m": 120.0,
+        "building_library": "",
+        "building_overrides": [],
         "clearance_m": SCENERY_CLEARANCE_M,
         "conifer_pct": 50.0,
         "palette": "auto",
@@ -60,6 +64,8 @@ def test_scenery_choices_before_and_after_the_stage_file(tmp_path, monkeypatch):
         "buildings": True,
         "max_distance_m": 30.0,
         "far_trees_m": 100.0,
+        "building_detail_m": 40.0,
+        "far_buildings_m": 120.0,
         "clearance_m": 0.5,
         "conifer_pct": 50.0,
         "palette": "auto",
@@ -145,7 +151,7 @@ def test_the_map_tells_the_trees_the_game_leaves_out(tmp_path, monkeypatch):
 def test_scenery_look_and_grass_choices(tmp_path, monkeypatch):
     s = _session(tmp_path, monkeypatch)
     sc = s.scenery("SS1 Test")
-    assert sc["palettes"] == ["auto", "mediterranean", "temperate", "boreal"]
+    assert sc["palettes"] == ["auto", "mediterranean", "temperate", "bocage", "boreal"]
     assert sc["cover_bands"] == [6, 12, 25, 50] and sc["grass_densities"] == ["sparse", "normal", "dense"]
     assert sc["auto_palette"] in ("mediterranean", "temperate", "boreal") and "country" not in sc["support"]
     assert isinstance(sc["auto_palette_known"], bool)

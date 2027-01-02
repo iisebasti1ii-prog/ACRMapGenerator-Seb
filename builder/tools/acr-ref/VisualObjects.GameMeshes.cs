@@ -47,11 +47,15 @@ internal static partial class VisualObjects
     /// of the mesh in its own (sections matching skipMats left out; nothing left: the template keeps its glb mesh / trunk
     /// shapes). `materials` instead gives each slot its own (GameMeshInstances.Slots.cs).
     static void AddGameMesh(string tname, JsonObject ar, Func<string, int, GameMesh.Data> gameMesh, Regex[] skipMats,
-                            Dictionary<string, Mesh> meshes, Dictionary<string, ProcMesh.Section> sec, JsonObject report)
+                            Dictionary<string, Mesh> meshes, Dictionary<string, ProcMesh.Section> sec, JsonObject report,
+                            Dictionary<string, string>? customGameMats = null)
     {
+        string? ResolveMat(string? m) => m is not null && customGameMats is not null && customGameMats.TryGetValue(m, out var c) ? c : m;
         var path = ar["mesh"]!.GetValue<string>();
-        var mat = ar["material"] is JsonValue mv ? mv.GetValue<string>() : null;   // null / absent = the mesh's own
+        var mat = ResolveMat(ar["material"] is JsonValue mv ? mv.GetValue<string>() : null);   // null / absent = the mesh's own
         var slots = mat is null ? GameMeshInstances.SlotKey(ar) : null;   // or slot by slot (acr_render.materials)
+        if (slots is not null && customGameMats is not null)
+            slots = string.Join('|', slots.Split('|').Select(s => s.Length > 0 && customGameMats.TryGetValue(s, out var c) ? c : s));
         var list = slots?.Split('|');
         int lod = ar["lod"] is JsonValue lv ? lv.GetValue<int>() : 0;
         var d = gameMesh(path, lod);

@@ -37,8 +37,22 @@ from ..core.planting import planted
 from ..core.raster import Ground
 from ..core.stage import SCENERY_CLEARANCE_M, Stage, on_snow
 from ..process.scenery import EDGE_STEP, SHRUB_MIN_H, EdgeDistance, town_lookup
+from .building_library import (
+    LIB_TEMPLATE_PREFIX,
+    SIMPLE_SKIRT_RATIO,
+    SIMPLE_TEMPLATE_PREFIX,
+    BuildingLibrary,
+    CustomMaterialBank,
+    _load_catalog_dir,
+    bundled_normandy_dir,
+    make_simple_gable_mesh,
+    normandy_materials,
+    pick_normandy_wall_roof,
+    user_library_dirs,
+)
 from .facades import FACADE_COLOURS, facade_field, facade_template
 from .game_assets import HOUSE_STYLES, HOUSES, MORE_PALETTES, MORE_TREES, SNOWY_TREES, CoverMesh, TreeMesh
+from .gltf import TexturedMesh
 from .ir_objects import box, collider, game_mesh, template, yaw_quat, yaw_quats
 from .land_cover import class_lookup
 
@@ -157,7 +171,17 @@ HOUSE_LOD = 0
 # places them; an off-centre mesh's half extent is its farthest side from the origin
 GROUND_COVER = {
     "Drygrass04": ("/Game/Foliage/GroundCover/DryGrass04/SM_Drygrass04", 1.24, 0.97, 0.89, 78),
+    "Drygrass04a": ("/Game/Foliage/GroundCover/DryGrass04/SM_Drygrass04a", 1.2, 1.0, 0.4, 78),
+    "Drygrass06": ("/Game/Foliage/GroundCover/DryGrass06/SM_Drygrass06", 0.7, 0.8, 0.8, 40),
     "Drygrass07": ("/Game/Foliage/GroundCover/DryGrass07/SM_Drygrass07", 0.4, 0.69, 1.71, 45),
+    "WildGrass01Wide": (
+        "/Game/Foliage/GroundCover/WildGrass/SM_WildGrass01Wide",
+        2.9,
+        2.4,
+        0.3,
+        1760,
+        "/Game/Foliage/GroundCover/WildGrass/MI_WildGrass02",
+    ),
     "HighGrass_01": ("/Game/Foliage/GroundCover/Greece/HighGrass/SM_HighGrass_01", 0.8, 1.1, 1.4, 27),
     "FieldGrass_01": ("/Game/Foliage/GroundCover/Greece/FieldGrass/SM_FieldGrass_01", 0.39, 0.39, 0.28, 88),
     "FieldGrass_02": ("/Game/Foliage/GroundCover/Greece/FieldGrass/SM_FieldGrass_02", 0.09, 0.05, 0.3, 4),
@@ -191,8 +215,12 @@ GROUND_COVER = {
     "Flowerplant01": ("/Game/Foliage/GroundCover/FlowerPlant01/SM_Flowerplant01", 0.5, 0.54, 0.39, 40),
     "Drygrass05": ("/Game/Foliage/GroundCover/DryGrass05/SM_Drygrass05", 0.77, 0.8, 0.33, 80),
     "Willow_01": ("/Game/Foliage/GroundCover/Willow/SM_Willow_01", 0.46, 0.45, 0.5, 54),
+    "Willow_03a": ("/Game/Foliage/GroundCover/Willow/SM_Willow_03a", 0.6, 0.7, 0.7, 31),
+    "Willow_04a": ("/Game/Foliage/GroundCover/Willow/SM_Willow_04a", 0.7, 0.8, 1.4, 58),
     "WillowFlower_01": ("/Game/Foliage/GroundCover/WillowFlower/SM_WillowFlower_01", 0.4, 0.4, 0.4, 360),
     "WillowFlower_02": ("/Game/Foliage/GroundCover/WillowFlower/SM_WillowFlower_02", 0.4, 0.4, 0.5, 458),
+    "WillowFlower_03": ("/Game/Foliage/GroundCover/WillowFlower/SM_WillowFlower_03", 0.5, 0.4, 0.4, 476),
+    "WillowFlower_04": ("/Game/Foliage/GroundCover/WillowFlower/SM_WillowFlower_04", 0.5, 0.4, 0.4, 476),
     "BareBushSweden_02": ("/Game/Foliage/GroundCover/Sweden/BareBushSweden/SM_BareBushSweden_02", 0.1, 0.1, 0.1, 16),
     # flat (top under FLAT_TOP): laid on the ground's slope
     "Sorrel_01": ("/Game/Foliage/GroundCover/Sorrel/SM_Sorrel_01", 0.5, 0.6, 0.05, 60),
@@ -239,6 +267,10 @@ GRASS_MIX = {
         "near": (("WildGrass02", 0.4), ("Willow_01", 0.2), ("GrassTall_01", 0.2), ("Sorrel_01", 0.2)),
         "mid": (("WildGrass02", 0.5), ("GrassTall_01", 0.25), ("Willow_01", 0.25)),
     },
+    "bocage": {
+        "near": (("WildGrass02", 0.35), ("Willow_01", 0.2), ("Willow_03a", 0.15), ("GrassTall_01", 0.15), ("Sorrel_01", 0.15)),
+        "mid": (("WildGrass02", 0.4), ("GrassTall_01", 0.2), ("Willow_01", 0.2), ("Willow_04a", 0.2)),
+    },
     "boreal": {
         "near": (("WildGrass02", 0.5), ("BareBushSweden_02", 0.25), ("GrassTall_01", 0.25)),
         "mid": (("WildGrass02", 0.55), ("GrassTall_01", 0.25), ("BareBushSweden_02", 0.2)),
@@ -252,6 +284,7 @@ RVT_COLOUR = frozenset({"GrassClump_01", "FieldGrass_01", "WildGrass01", "Ribwor
 FAR_GRASS = {
     "mediterranean": ("WildGrass05", 5.3, 7.7),
     "temperate": ("WildGrass02", 5.3, 6.9),
+    "bocage": ("WildGrass02", 5.3, 6.9),
     "boreal": ("WildGrass02", 5.3, 6.9),
 }  # palette -> (mesh, scale from, to): the game's "Far" grass types
 EDGE_M = 2.5
@@ -268,6 +301,7 @@ ROADSIDE_PER_M2 = {
     "mediterranean": {"tarmac": ((0.6, 0.1), (1.1, 0.65), (1.6, 1.0), (EDGE_M, 2.1)),
                       "loose": ((0.6, 0.03), (1.1, 0.25), (1.6, 0.6), (EDGE_M, 1.7))},
     "temperate": _GREEN,
+    "bocage": _GREEN,
     "boreal": _GREEN,
 }  # fmt: skip
 ROADSIDE_KEEP = {"sparse": 0.3, "normal": 0.6, "dense": 1.0}  # of them, by [scenery] grass_density
@@ -278,6 +312,7 @@ ROADSIDE_MIX = {
     "mediterranean": ((1.6, (("Drygrass05", 0.75), ("PlantDebri_02", 0.25))),
                       (EDGE_M, (("WildGrass03", 0.6), ("Drygrass05", 0.25), ("PlantDebri_02", 0.15)))),
     "temperate": ((EDGE_M, (("Ribwort_01", 0.45), ("WildGrass02", 0.35), ("Sorrel_01", 0.2))),),
+    "bocage": ((EDGE_M, (("Ribwort_01", 0.4), ("WildGrass02", 0.35), ("Sorrel_01", 0.15), ("Willow_01", 0.1))),),
     "boreal": ((EDGE_M, (("Sorrel_01", 0.6), ("WildGrass02", 0.4))),),
 }  # fmt: skip
 # The game's plants are smaller the nearer the road: their scale by the distance from the edge (m), each a little
@@ -288,10 +323,13 @@ ROADSIDE_OWN = frozenset({"WildGrass03", "PlantDebri_02"})
 # mesh -> (scale from, to): the game's own (10th-90th percentile of its instances in those stages); GRASS_SCALE for the
 # rest. Much of the game's ground cover is a small mesh scaled up 2-6 times
 COVER_SCALE = {
-    "Drygrass04": (0.8, 1.3), "Drygrass05": (0.7, 1.3), "HighGrass_01": (1.0, 1.8), "FieldGrass_01": (1.9, 3.4),
+    "Drygrass04": (0.8, 1.3), "Drygrass04a": (0.95, 1.35), "Drygrass05": (0.7, 1.3), "Drygrass06": (0.9, 1.35),
+    "WildGrass01Wide": (0.85, 1.18), "HighGrass_01": (1.0, 1.8), "FieldGrass_01": (1.9, 3.4),
     "FieldGrass_02": (3.5, 5.9), "DryStrawGrass_01": (1.1, 2.8), "WildGrass05": (2.4, 4.5), "WildGrass01": (3.9, 6.0),
     "WildGrass02": (2.0, 4.0), "WildGrass03": (2.8, 3.6), "Ribwort_01": (1.1, 2.0), "GrassClump_01": (0.8, 1.4),
     "GrassTall_01": (1.3, 3.3), "Starwort_01": (0.7, 1.4), "Flowerplant01": (1.3, 2.8), "Willow_01": (1.1, 1.9),
+    "Willow_03a": (1.0, 1.6), "Willow_04a": (0.9, 1.5),
+    "WillowFlower_03": (0.85, 1.25), "WillowFlower_04": (0.85, 1.25),
     "Sorrel_01": (0.8, 1.3), "PlantDebri_01": (2.1, 3.6), "PlantDebri_02": (2.1, 3.6), "BranchDebri_01": (3.0, 5.4),
     "BranchDebri_03": (3.0, 5.4), "Dead_Leaves_01": (1.0, 1.9), "Dead_Leaves_02": (1.0, 1.9),
     "SpruceDebriSweden_01": (6.0, 9.5), "SpruceDebriSweden_02": (6.0, 9.5), "BareBushSweden_02": (5.1, 8.4),
@@ -313,6 +351,17 @@ FIELD_KEEP = 0.7
 FIELD_ROUGH = 0.2  # m: a patch is flat; where the ground under it bends more than this from a plane, single clumps
 FIELD_VERGE = 1.0  # m beyond the roadside band (EDGE_M) the verge's own grass keeps in a ripe field
 SHRUBS = ("Boxthorn01", "Boxthorn02", "Boxthorn03")  # bushes: the game's boxthorn (MESHES), scaled to their height
+SHRUB_PALETTES = {
+    "mediterranean": SHRUBS,
+    "temperate": ("Silverbirch07", "Silverbirch08", "Silverbirch04"),
+    "bocage": ("SilverbirchWales07", "SilverbirchWales08", "Silverbirch07", "Silverbirch08", "Silverbirch04"),
+    "boreal": ("Silverbirch07", "Silverbirch08", "SpruceSweden07", "SpruceSweden04"),
+}
+# Organic bocage hedges (from BD TOPO Haie polygons): natural bush clusters instead of trimmed rectangular boxes
+HEDGE_PALETTES = {
+    "bocage": ("Silverbirch04", "SilverbirchWales07", "SilverbirchWales08", "Boxthorn01"),
+    "temperate": ("Silverbirch04", "SilverbirchWales07", "SilverbirchWales08", "Boxthorn01"),
+}
 # a shrub planted by hand (core/planting.py): one of these, true to the height asked for (Boxthorn02 looks like a small
 # tree when shrunk). From PLANTED_SOLID_H m up it has a trunk collider, as a tree; a lower one is driven through
 PLANTED_SHRUBS = ("Boxthorn01", "Boxthorn03")
@@ -346,6 +395,11 @@ LOW_MIX = {
         "floor": (("Dead_Leaves_01", 0.25), ("Dead_Leaves_02", 0.2), ("PlantDebri_01", 0.15), ("Sorrel_01", 0.2),
                   ("Starwort_01", 0.2)),
     },
+    "bocage": {
+        "open": (("Starwort_01", 0.2), ("Sorrel_01", 0.2), ("Flowerplant01", 0.15), ("WillowFlower_01", 0.15),
+                 ("WillowFlower_02", 0.1), ("Willow_01", 0.1), ("Willow_03a", 0.1)),
+        "floor": (("Dead_Leaves_01", 0.3), ("Dead_Leaves_02", 0.25), ("Sorrel_01", 0.25), ("Starwort_01", 0.2)),
+    },
     "boreal": {
         "open": (("Sorrel_01", 0.25), ("WillowFlower_01", 0.2), ("Willow_01", 0.2), ("WildGrass03", 0.2),
                  ("BareBushSweden_02", 0.15)),
@@ -361,11 +415,38 @@ FLOOR_CHM = 2.0
 FLAT_TOP = 0.1
 FLAT_LIFT = 0.02
 GRASS_SINK = 0.02
+WIDE_GRASS_SINK = 0.06
+WIDE_GRASS_HX = 2.0  # m: wide meadow/crop sheets aligned over wider slope
+WIDE_SLOPE_MAX = 0.38  # max ground slope (~21 deg) for wide grass sheets so edges never float on steep banks
 TILT_MAX = np.radians(50)
 TILT_STEP = 0.25  # m either way of a plant the ground's slope is taken over
+# Extra vertical cover for non-farm land classes (scrub, wetland) + near-field wildflowers (crop/meadow/straw use
+# official place_fields() above)
+FIELD_MIN_M = 4.0
+FIELD_DEFAULT_MAX_M = 60.0
+FIELD_CAP_MAX_M = 80.0
+FIELD_FAR_M = 28.0
+FIELD_FAR_KEEP = 0.55
+FIELD_FAR_SCALE = 1.15
+FIELD_DENSITY = {"sparse": 0.45, "normal": 0.80, "dense": 1.0}
+FIELD_SPECS: dict[str, tuple[float, tuple[tuple[str, float], ...]]] = {
+    "scrub": (3.2, (("GreengrassExtendedLong_01", 0.45), ("HighGrass_01", 0.25), ("Willow_03a", 0.15), ("Drygrass04", 0.15))),
+    "wetland": (3.2, (("GreengrassExtendedLong_01", 0.45), ("HighGrass_01", 0.30), ("Willow_03a", 0.25))),
+}
+FIELD_FLOWER_CLASSES = frozenset({"meadow", "scrub"})
+FIELD_FLOWER_MAX_M = 24.0
+FIELD_FLOWER_STEP = 2.8
+FIELD_FLOWER_KEEP = {"sparse": 0.15, "normal": 0.35, "dense": 0.60}
+FIELD_FLOWER_MIX: tuple[tuple[str, float], ...] = (
+    ("Flowerplant01", 0.35),
+    ("WillowFlower_01", 0.25),
+    ("WillowFlower_03", 0.20),
+    ("Starwort_01", 0.20),
+)
 MAX_GRASS = 9000  # clumps at most, the nearest the road kept (about 30-110 triangles each)
 MAX_SHRUBS = 120  # bushes at most (2,000-4,800 triangles, ~0.9 MB of visuals export each); with the grass
 # within the builder's [objects] max_decor_bytes (400 MB)
+MAX_HEDGES = 150
 MAX_STONES = 1500
 # The builder's config, read for [objects] game_mesh_by_reference (by_reference)
 BUILDER_VISUALS = paths.INSTALL_DIR / "builder" / "config" / "visuals.toml"
@@ -378,7 +459,8 @@ BUILDER_VISUALS = paths.INSTALL_DIR / "builder" / "config" / "visuals.toml"
 # The trees' cap holds the far ones too ([scenery] far_trees_m: no collider, kept after the near ones)
 # The distant trees (DISTANT_M) have a cap of their own ("distant_trees"; the game's own stages have 100,000-120,000
 # trees); the trees' cap is the others, and the trunk colliders (the nearest that many within reach).
-CAPS_BY_REFERENCE = {"trees": 30000, "distant_trees": 100000, "grass": 400000, "shrub": 3000, "stone": 5000}
+CAPS_BY_REFERENCE = {"trees": 30000, "distant_trees": 100000, "grass": 400000, "shrub": 3000, "hedge": 4000,
+                     "stone": 5000}  # fmt: skip
 BYTES_PER_INSTANCE = 200
 # Placed by reference, the trees more than DISTANT_M m from the road's edge are counted apart, with a cap of their own:
 # the game draws them with their own LODs as the screen size says, their impostor (7-8 triangles) from about 33-57 m
@@ -405,11 +487,12 @@ def by_reference(path: Path = BUILDER_VISUALS) -> bool:
 
 
 def caps(by_ref: bool) -> dict[str, int]:
-    """How many trees, grass clumps, bushes and stones at most (the nearest the road kept): CAPS_BY_REFERENCE when the
-    builder places them by reference, else MAX_TREES, MAX_GRASS, MAX_SHRUBS, MAX_STONES."""
+    """How many trees, grass clumps, bushes, hedges and stones at most (the nearest the road kept): CAPS_BY_REFERENCE
+    when the builder places them by reference, else MAX_TREES, MAX_GRASS, MAX_SHRUBS, MAX_HEDGES, MAX_STONES."""
     if by_ref:
         return dict(CAPS_BY_REFERENCE)
-    return {"trees": MAX_TREES, "distant_trees": 0, "grass": MAX_GRASS, "shrub": MAX_SHRUBS, "stone": MAX_STONES}
+    return {"trees": MAX_TREES, "distant_trees": 0, "grass": MAX_GRASS, "shrub": MAX_SHRUBS, "hedge": MAX_HEDGES,
+            "stone": MAX_STONES}  # fmt: skip
 
 
 def tree_template(name: str) -> str:
@@ -801,7 +884,8 @@ def load(stage: Stage) -> tuple[list[dict], list[dict]]:
         # trees from a map of heights (process/tree_heights.py) have the share of conifers asked for already
         if palette_name(stage) in LOW_AS_FOREST and not index.get("heights"):
             trees = low_as_forest(trees)
-        trees = as_mapped(trees, class_lookup(stage.area))
+        if not index.get("landuse"):
+            trees = as_mapped(trees, class_lookup(stage.area))
     return trees, blds
 
 
@@ -821,7 +905,10 @@ def as_mapped(trees: list[dict], classes) -> list[dict]:
             near = classes(xy[out] + step)
             wood = np.char.startswith(near.astype(str), "forest")
             at[out[wood]] = near[wood]
-    return [{**t, "kind": TREE_KIND[c]} if c in TREE_KIND else t for t, c in zip(trees, at.tolist())]
+    return [
+        {**t, "kind": TREE_KIND[c], "mapped": True} if (c in TREE_KIND and not t.get("mapped")) else t
+        for t, c in zip(trees, at.tolist())
+    ]
 
 
 def low_as_forest(trees: list[dict]) -> list[dict]:
@@ -846,6 +933,71 @@ def low_as_forest(trees: list[dict]) -> list[dict]:
     return out
 
 
+def _active_building_library(stage: Stage, style: str, force_discover: bool = False) -> BuildingLibrary | None:
+    """Discover the custom `.glb` building library for this stage."""
+    extra = stage.config.scenery.building_library.strip()
+    if style == "bocage" or force_discover:
+        lib = BuildingLibrary.discover(stage, extra)
+        return lib if lib else None
+    bundled = bundled_normandy_dir().resolve()
+    entries = []
+    for d in user_library_dirs(stage, extra):
+        if d.resolve() == bundled:
+            continue
+        entries.extend(_load_catalog_dir(d))
+    return BuildingLibrary(entries) if entries else None
+
+
+def _free_custom_buildings(stage: Stage) -> list[dict]:
+    """Free-placed `custom_building` objects from `[rally] objects`, projected into stage working CRS."""
+    rally_cfg = getattr(stage.config, "rally", None)
+    objs = (rally_cfg.objects if rally_cfg is not None else None) or []
+    raw = [o for o in objs if o.kind == "custom_building" and o.at is not None]
+    if not raw:
+        return []
+    from pyproj import Transformer
+
+    to_crs = Transformer.from_crs("EPSG:4326", stage.area.crs, always_xy=True)
+    xs, ys = to_crs.transform([o.at[0] for o in raw], [o.at[1] for o in raw])
+    return [
+        {
+            "x": float(x),
+            "y": float(y),
+            "heading": float(o.heading),
+            "model": o.model or "",
+            "scale": o.scale,
+        }
+        for o, x, y in zip(raw, xs, ys)
+    ]
+
+
+def _building_overrides_crs(stage: Stage) -> list[dict]:
+    """`[scenery] building_overrides` projected into stage working CRS."""
+    ovs = stage.config.scenery.building_overrides or []
+    if not ovs:
+        return []
+    from pyproj import Transformer
+
+    to_crs = Transformer.from_crs("EPSG:4326", stage.area.crs, always_xy=True)
+    xs, ys = to_crs.transform([o.at[0] for o in ovs], [o.at[1] for o in ovs])
+    return [{**o.model_dump(), "x": float(x), "y": float(y)} for o, x, y in zip(ovs, xs, ys)]
+
+
+def _mesh_tris(m) -> int:
+    if isinstance(m, TexturedMesh):
+        return int(sum(len(t) for t in m.primitives.values()))
+    return int(len(m[2]))
+
+
+def _lib_template(model_id: str, lod: bool = False) -> str:
+    return f"{LIB_TEMPLATE_PREFIX}{model_id}{'_lod' if lod else ''}"
+
+
+def _simple_template(wall_mat: str, roof_mat: str, eave_ratio: float) -> str:
+    q = int(round(float(np.clip(eave_ratio, 0.40, 0.85)) * 20)) * 5
+    return f"{SIMPLE_TEMPLATE_PREFIX}{wall_mat}_{roof_mat}_{q}"
+
+
 def place(
     stage: Stage,
     trees: list[dict],
@@ -856,20 +1008,24 @@ def place(
     town=None,
 ) -> dict:
     """Which trees and buildings go in, where and how big (plan, working CRS): {"trees": [{x, y, ground, mesh,
-    scale, yaw}], "buildings": [{x, y, length, width, angle, top, ground, house, facade}], "left_out": {reason: n}}.
-    by_ref: the builder places them by reference (caps). town: process/scenery.town_lookup's answer, or None. A tree
-    planted by hand ("planted": True) goes in as it is, wherever it stands along the stage."""
+    scale, yaw}], "buildings": [{x, y, length, width, angle, top, ground, house, facade, custom_lib, custom_simple}],
+    "left_out": {reason: n}}. by_ref: the builder places them by reference (caps). town: process/scenery.town_lookup's
+    answer, or None. A tree planted by hand ("planted": True) goes in as it is, wherever it stands along the stage."""
     cfg = stage.config.scenery
     need = max(cfg.clearance_m, SCENERY_CLEARANCE_M) + SAFETY
     kinds = palette(stage)
     style = palette_name(stage)
+    free_blds = _free_custom_buildings(stage)
+    overrides = _building_overrides_crs(stage)
+    lib = _active_building_library(stage, style, force_discover=bool(free_blds or overrides))
+    use_custom = lib is not None and (style == "bocage" or bool(cfg.building_library.strip()) or bool(lib.entries))
     out_t, out_b, left = [], [], {"too far": 0, "too close": 0, "outside the stage": 0}
     if not cfg.trees:
         trees = [t for t in trees if t.get("planted")]
     if trees:
         xy = np.array([[t["x"], t["y"]] for t in trees])
         d, m = edge(xy, with_along=True)
-        rows = []  # (tree, mesh, scale, yaw, far) in the trees' order
+        rows = []  # (tree, mesh, scale, yaw, far, kind) in the trees' order
         for t, dd, mm in zip(trees, d, m):
             if not along[0] <= mm <= along[1]:
                 left["outside the stage"] += 1
@@ -879,23 +1035,26 @@ def place(
             rng = _rng(t["x"], t["y"])
             if t["kind"] == "shrub":  # planted by hand only (core/planting.py)
                 name = PLANTED_SHRUBS[int(rng.integers(len(PLANTED_SHRUBS)))]
-                rows.append((t, name, t["height"] / TREE_MESHES[name].height, float(rng.uniform(0, 2 * np.pi)), False))
+                rows.append(
+                    (t, name, t["height"] / TREE_MESHES[name].height, float(rng.uniform(0, 2 * np.pi)), False, "shrub")
+                )
                 continue
-            name = pick_mesh(kinds, t["kind"], t["height"], t["crown_r"], rng)
+            kind = "broadleaf" if style == "bocage" and t["kind"] == "conifer" and not t.get("mapped") else t["kind"]
+            name = pick_mesh(kinds, kind, t["height"], t["crown_r"], rng)
             m = TREE_MESHES[name]
             mh, hx, hy = m.height, m.hx, m.hy
             scale = float(np.clip(t["height"] / mh, *SCALE_RANGE))
             yaw = float(rng.uniform(0, 2 * np.pi))
             if t.get("planted"):
-                rows.append((t, name, scale, yaw, False))
+                rows.append((t, name, scale, yaw, False, kind))
                 continue
             if dd - max(hx, hy) * scale * np.sqrt(2) > cfg.max_distance_m:  # wholly beyond the limit
                 if by_ref and dd <= cfg.far_trees_m:  # a far tree: as found, no collider (build_objects)
-                    rows.append((t, name, scale, yaw, True))
+                    rows.append((t, name, scale, yaw, True, kind))
                 else:
                     left["too far"] += 1
                 continue
-            rows.append((t, name, scale, yaw, False))
+            rows.append((t, name, scale, yaw, False, kind))
         # the near ones cleared of the road all at once (fit_trees: one edge query per step for them all)
         near = [i for i, r in enumerate(rows) if not r[4] and not r[0].get("planted")]
         fits = {}
@@ -905,13 +1064,13 @@ def place(
                                    ext[:, 1], np.array([rows[i][2] for i in near]), np.array([rows[i][3] for i in near]),
                                    np.full(len(near), need))  # fmt: skip
             fits = {i: (float(a), float(b)) if k else None for i, a, b, k in zip(near, s, yaw, ok)}
-        for i, (t, name, scale, yaw, far) in enumerate(rows):
+        for i, (t, name, scale, yaw, far, kind) in enumerate(rows):
             fit = (scale, yaw) if far or t.get("planted") else fits[i]
             if fit is None:
                 left["too close"] += 1
                 continue
             out_t.append({"x": t["x"], "y": t["y"], "ground": t["ground"], "mesh": name, "scale": round(fit[0], 4),
-                          "yaw": round(fit[1], 4), "kind": t["kind"], **({"far": True} if far else {}),
+                          "yaw": round(fit[1], 4), "kind": kind, **({"far": True} if far else {}),
                           **({"planted": True} if t.get("planted") else {}),
                           **({"collider": False} if t["kind"] == "shrub" and t["height"] < PLANTED_SOLID_H else {})})  # fmt: skip
     if out_t:
@@ -920,20 +1079,125 @@ def place(
         bxy = np.array([[b["x"], b["y"]] for b in blds])
         _, m = edge(bxy, with_along=True)
         towns = town(bxy[:, 0], bxy[:, 1]) if town is not None else np.full(len(blds), -1, np.int8)
-        for b, mm, town in zip(blds, m, towns):
+        bld_limit = max(cfg.max_distance_m, cfg.far_buildings_m) if use_custom else cfg.max_distance_m
+        detail_m = cfg.building_detail_m
+        for b, mm, t_val in zip(blds, m, towns):
             if not along[0] <= mm <= along[1]:
                 left["outside the stage"] += 1
                 continue
+            rad = 0.65 * max(b["length"], b["width"])
+            if free_blds and any(np.hypot(b["x"] - fb_["x"], b["y"] - fb_["y"]) <= rad + 4.0 for fb_ in free_blds):
+                left["overridden"] = left.get("overridden", 0) + 1
+                continue
+            ov = None
+            if overrides:
+                best_d = rad + 5.0
+                for cand in overrides:
+                    dd = float(np.hypot(b["x"] - cand["x"], b["y"] - cand["y"]))
+                    if dd < best_d:
+                        best_d = dd
+                        ov = cand
+            if ov is not None and ov.get("hide"):
+                left["hidden"] = left.get("hidden", 0) + 1
+                continue
             near = float(edge(_box_ring(np.array([b["x"], b["y"]]), b["length"] / 2, b["width"] / 2, b["angle"])).min())
-            if near > cfg.max_distance_m:
+            if near > bld_limit and (ov is None or not ov.get("model")):
                 left["too far"] += 1
                 continue
             fb = fit_building(edge, b, need)
             if fb is None:
                 left["too close"] += 1
                 continue
+            if use_custom and lib is not None:
+                rng = _rng(b["x"], b["y"])
+                usage = b.get("usage", "residential")
+                floors = int(b.get("floors", 1))
+                wall_mat = b.get("wall_mat", "")
+                roof_mat = b.get("roof_mat", "")
+                ridge_h = float(b.get("ridge_h") or b["height"])
+                eave_h = float(b.get("eave_h") or max(2.2, ridge_h * 0.72))
+                eave_ratio = float(np.clip(eave_h / max(ridge_h, 0.5), 0.45, 0.85))
+                front_yaw = float(b["angle"]) + (0.0 if int(b.get("front_side", 1)) >= 0 else np.pi)
+                is_near = (
+                    near <= detail_m
+                    or bool(b.get("remarkable"))
+                    or usage == "religious"
+                    or (ov is not None and bool(ov.get("model")))
+                )
+                picked_entry = None
+                picked_scale = None
+                picked_lod = False
+                if ov is not None and ov.get("model") and ov["model"] in lib.by_id:
+                    picked_entry = lib.by_id[ov["model"]]
+                    m_glb = picked_entry.mesh()
+                    if ov.get("scale") is not None:
+                        sc = float(ov["scale"])
+                        picked_scale = (sc, sc, sc)
+                    else:
+                        picked_scale = (
+                            round(float(np.clip(fb["length"] / m_glb.length, 0.5, 2.5)), 4),
+                            round(float(np.clip(ridge_h / m_glb.height, 0.5, 2.5)), 4),
+                            round(float(np.clip(fb["width"] / m_glb.width, 0.5, 2.5)), 4),
+                        )
+                else:
+                    match = lib.match(
+                        usage, floors, fb["length"], fb["width"], ridge_h, wall_mat, roof_mat, rng,
+                        prefer_lod=not is_near,
+                    )
+                    if match is not None:
+                        cand_entry, cand_scale = match
+                        if is_near or cand_entry.always_detailed:
+                            picked_entry, picked_scale, picked_lod = cand_entry, cand_scale, False
+                        elif cand_entry.lod_file is not None:
+                            picked_entry, picked_scale, picked_lod = cand_entry, cand_scale, True
+                yaw_final = front_yaw
+                if ov is not None:
+                    if ov.get("yaw_deg") is not None:
+                        yaw_final = float(np.radians(ov["yaw_deg"]))
+                    elif ov.get("yaw_offset_deg"):
+                        yaw_final += float(np.radians(ov["yaw_offset_deg"]))
+                    if ov.get("scale") is not None and picked_scale is not None:
+                        sc = float(ov["scale"])
+                        picked_scale = (sc, sc, sc)
+                if picked_entry is not None and picked_scale is not None:
+                    out_b.append(
+                        {
+                            **fb,
+                            "top": b["ground"] + ridge_h,
+                            "house": None,
+                            "facade": None,
+                            "custom_lib": {
+                                "id": picked_entry.id,
+                                "lod": picked_lod,
+                                "sx": picked_scale[0],
+                                "sy": picked_scale[1],
+                                "sz": picked_scale[2],
+                                "yaw": round(yaw_final, 5),
+                            },
+                            "custom_simple": None,
+                        }
+                    )
+                else:
+                    wm, rm = pick_normandy_wall_roof(usage, wall_mat, roof_mat, b["x"] + b["y"])
+                    for p in split_building(fb):
+                        out_b.append(
+                            {
+                                **p,
+                                "top": b["ground"] + ridge_h,
+                                "house": None,
+                                "facade": None,
+                                "custom_lib": None,
+                                "custom_simple": {
+                                    "wall": wm,
+                                    "roof": rm,
+                                    "eave_ratio": round(eave_ratio, 2),
+                                    "yaw": round(yaw_final, 5),
+                                },
+                            }
+                        )
+                continue
             pieces = split_building(fb)
-            facade = pick_facade(fb, b["height"], int(town))
+            facade = pick_facade(fb, b["height"], int(t_val))
             for p in pieces:  # a game house only for a whole building
                 house = (
                     pick_house(style, p["length"], p["width"], b["height"], _rng(b["x"], b["y"]))
@@ -942,6 +1206,41 @@ def place(
                 )
                 out_b.append({**p, "top": b["ground"] + b["height"], "house": house,
                               "facade": facade if house is None else None})  # fmt: skip
+    if free_blds and lib is not None:
+        fxy = np.array([[fb_["x"], fb_["y"]] for fb_ in free_blds])
+        _, fm = edge(fxy, with_along=True)
+        for fb_, mm in zip(free_blds, fm):
+            if not along[0] <= mm <= along[1]:
+                continue
+            entry = lib.by_id.get(fb_["model"]) or (lib.entries[0] if lib.entries else None)
+            if entry is None:
+                continue
+            m_glb = entry.mesh()
+            sc = float(fb_["scale"]) if fb_.get("scale") is not None else 1.0
+            yaw = float(-np.radians(fb_["heading"]))
+            out_b.append(
+                {
+                    "x": fb_["x"],
+                    "y": fb_["y"],
+                    "length": round(m_glb.length * sc, 2),
+                    "width": round(m_glb.width * sc, 2),
+                    "angle": round(yaw, 5),
+                    "ground": 0.0,
+                    "top": round(m_glb.height * sc, 2),
+                    "house": None,
+                    "facade": None,
+                    "free": True,
+                    "custom_lib": {
+                        "id": entry.id,
+                        "lod": False,
+                        "sx": round(sc, 4),
+                        "sy": round(sc, 4),
+                        "sz": round(sc, 4),
+                        "yaw": round(yaw, 5),
+                    },
+                    "custom_simple": None,
+                }
+            )
     if out_t and out_b:  # no tree's crown within HOUSE_GAP of a building
         near = _near_buildings(out_t, out_b, HOUSE_GAP) & np.array([not t.get("planted") for t in out_t])
         left["near a building"] = int(near.sum())
@@ -1073,6 +1372,267 @@ def load_cover(stage: Stage) -> dict:
         return {}
 
 
+def _near_building_points(pts: np.ndarray, blds: list[dict], gap: float = 2.0) -> np.ndarray:
+    """Per 2D point (n, 2): whether it lies inside or within `gap` m of any placed building's oriented rectangle."""
+    if not len(pts) or not blds:
+        return np.zeros(len(pts), bool)
+    from scipy.spatial import cKDTree
+
+    bc = np.array([[b["x"], b["y"]] for b in blds], dtype=float)
+    bh = np.array([[b["length"] / 2, b["width"] / 2] for b in blds], dtype=float)
+    ba = np.array([b["angle"] for b in blds], dtype=float)
+    reach = float(np.hypot(bh[:, 0], bh[:, 1]).max()) + gap
+    cand = cKDTree(bc).query_ball_point(pts, reach)
+    out = np.zeros(len(pts), bool)
+    for i, js in enumerate(cand):
+        if not js:
+            continue
+        px, py = pts[i, 0], pts[i, 1]
+        for j in js:
+            dx, dy = px - bc[j, 0], py - bc[j, 1]
+            c, s = np.cos(ba[j]), np.sin(ba[j])
+            u = abs(dx * c + dy * s)
+            v = abs(-dx * s + dy * c)
+            if u <= bh[j, 0] + gap and v <= bh[j, 1] + gap:
+                out[i] = True
+                break
+    return out
+
+
+def _field_cover(
+    stage: Stage,
+    edge: EdgeDistance,
+    along: tuple[float, float],
+    by_ref: bool,
+    remaining_cap: int,
+    keep_out=None,
+    on_road=None,
+    walled=None,
+    buildings: list[dict] | None = None,
+    ground=None,
+) -> tuple[list[dict], dict[str, int]]:
+    """Extra vertical cover for `scrub`/`wetland` parcels + near-field wildflowers (`meadow`/`scrub`) from
+    `ground_classes` 1 m tiles (while `crop`/`meadow`/`straw` grass uses official `place_fields()`)."""
+    cfg = stage.config.scenery
+    if not by_ref or not cfg.ground_cover or remaining_cap <= 0:
+        return [], {}
+    area = getattr(stage, "area", None)
+    if area is None:
+        return [], {}
+    from ..core import manifest
+
+    index = manifest.layer_path(area, "ground_classes")
+    if index is None or not index.is_file():
+        return [], {}
+    try:
+        meta = json.loads(index.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return [], {}
+    tiles = meta.get("tiles") or []
+    classes = meta.get("classes") or []
+    if not tiles or not classes:
+        return [], {}
+
+    import rasterio
+
+    cell = float(meta["cell_m"])
+    tile_m = float(meta["tile_m"])
+    n_px = round(tile_m / cell)
+    d_max = min(max(float(cfg.max_distance_m), FIELD_DEFAULT_MAX_M), FIELD_CAP_MAX_M)
+    dens_key = cfg.grass_density if cfg.grass_density in FIELD_DENSITY else "normal"
+    dens_share = FIELD_DENSITY[dens_key]
+    flower_share = FIELD_FLOWER_KEEP[dens_key]
+    clearance = max(cfg.clearance_m, SCENERY_CLEARANCE_M) + SAFETY
+    cls_to_idx = {name: i for i, name in enumerate(classes) if name}
+    active_classes = [c for c in FIELD_SPECS if c in cls_to_idx]
+    has_flowers = flower_share > 0 and any(c in cls_to_idx for c in FIELD_FLOWER_CLASSES)
+    if not active_classes and not has_flowers:
+        return [], {}
+    surf_patches = list(getattr(getattr(stage.config, "terrain_edits", None), "surface_patches", ()) or ())
+    if surf_patches:
+        from .terrain_edits import apply_land_cover_patches
+
+    lo_e, lo_n = edge.p.min(axis=0) - (d_max + 20.0)
+    hi_e, hi_n = edge.p.max(axis=0) + (d_max + 20.0)
+    cand_x: list[np.ndarray] = []
+    cand_y: list[np.ndarray] = []
+    cand_cls: list[np.ndarray] = []
+    cand_flw: list[np.ndarray] = []
+
+    for t in tiles:
+        x0 = t["ix"] * tile_m
+        y0 = t["iy"] * tile_m
+        x1 = x0 + tile_m
+        y1 = y0 + tile_m
+        if x1 < lo_e or x0 > hi_e or y1 < lo_n or y0 > hi_n:
+            continue
+        tf = index.parent / t["file"]
+        if not tf.is_file():
+            continue
+        with rasterio.open(tf) as ds:
+            grid = ds.read(1)
+        if surf_patches:
+            grid = apply_land_cover_patches(
+                grid, classes, min_x=0.0, min_z=0.0, cell=cell, ox=x0, oy=y1, patches=surf_patches, crs=stage.area.crs
+            )
+        present = set(np.unique(grid).tolist())
+        for cname in active_classes:
+            ci = cls_to_idx[cname]
+            if ci not in present:
+                continue
+            step = FIELD_SPECS[cname][0]
+            g = np.arange(step * 0.5, tile_m, step)
+            gx, gy = np.meshgrid(g, g)
+            px = x0 + gx.ravel()
+            py = y1 - gy.ravel()
+            jx = (_unit(px, py, 301 + ci) - 0.5) * (step * 0.78)
+            jy = (_unit(px, py, 401 + ci) - 0.5) * (step * 0.78)
+            px = np.clip(px + jx, x0 + 0.05, x1 - 0.05)
+            py = np.clip(py + jy, y0 + 0.05, y1 - 0.05)
+            col = np.clip(np.floor((px - x0) / cell).astype(int), 0, n_px - 1)
+            row = np.clip(np.floor((y1 - py) / cell).astype(int), 0, n_px - 1)
+            sel = grid[row, col] == ci
+            if not sel.any():
+                continue
+            cand_x.append(px[sel])
+            cand_y.append(py[sel])
+            cand_cls.append(np.full(int(sel.sum()), cname, dtype=object))
+            cand_flw.append(np.zeros(int(sel.sum()), dtype=bool))
+        flw_codes = [cls_to_idx[c] for c in FIELD_FLOWER_CLASSES if c in cls_to_idx and cls_to_idx[c] in present]
+        if flw_codes and flower_share > 0:
+            step = FIELD_FLOWER_STEP
+            g = np.arange(step * 0.5, tile_m, step)
+            gx, gy = np.meshgrid(g, g)
+            px = x0 + gx.ravel()
+            py = y1 - gy.ravel()
+            jx = (_unit(px, py, 501) - 0.5) * (step * 0.85)
+            jy = (_unit(px, py, 502) - 0.5) * (step * 0.85)
+            px = np.clip(px + jx, x0 + 0.05, x1 - 0.05)
+            py = np.clip(py + jy, y0 + 0.05, y1 - 0.05)
+            col = np.clip(np.floor((px - x0) / cell).astype(int), 0, n_px - 1)
+            row = np.clip(np.floor((y1 - py) / cell).astype(int), 0, n_px - 1)
+            sel = np.isin(grid[row, col], flw_codes)
+            if sel.any():
+                cls_names = np.array([classes[int(v)] for v in grid[row[sel], col[sel]]], dtype=object)
+                cand_x.append(px[sel])
+                cand_y.append(py[sel])
+                cand_cls.append(cls_names)
+                cand_flw.append(np.ones(int(sel.sum()), dtype=bool))
+
+    if not cand_x:
+        return [], {}
+    px = np.concatenate(cand_x)
+    py = np.concatenate(cand_y)
+    pcls = np.concatenate(cand_cls)
+    pflw = np.concatenate(cand_flw)
+    xy = np.column_stack([px, py])
+
+    d, m, side = edge(xy, with_along=True, with_side=True)
+    need = np.full(len(xy), clearance)
+    if keep_out is not None:
+        need = np.maximum(need, keep_out(m, side))
+    lim = np.where(pflw, FIELD_FLOWER_MAX_M, d_max)
+    ok = (along[0] <= m) & (m <= along[1]) & (d >= np.maximum(FIELD_MIN_M, need)) & (d <= lim)
+    if walled is not None:
+        ok &= ~walled(d, m, side)
+    keep_p = np.where(pflw, flower_share, dens_share * np.where(d > FIELD_FAR_M, FIELD_FAR_KEEP, 1.0))
+    ok &= _unit(px, py, 601) < keep_p
+    if not ok.any():
+        return [], {}
+
+    px, py, pcls, pflw, xy, d, need = px[ok], py[ok], pcls[ok], pflw[ok], xy[ok], d[ok], need[ok]
+    if buildings:
+        nb = _near_building_points(xy, buildings, gap=2.0)
+        if nb.any():
+            keep_nb = ~nb
+            px, py, pcls, pflw, xy, d, need = (
+                px[keep_nb], py[keep_nb], pcls[keep_nb], pflw[keep_nb], xy[keep_nb], d[keep_nb], need[keep_nb]
+            )
+    if not len(px):
+        return [], {}
+
+    yaw = _unit(px, py, 610) * 2 * np.pi
+    u_mesh = _unit(px, py, 620)
+    u_scale = _unit(px, py, 630)
+    mesh_names = list(
+        dict.fromkeys(
+            [n for _, mix in FIELD_SPECS.values() for n, _ in mix] + [n for n, _ in FIELD_FLOWER_MIX]
+        )
+    )
+    mesh_idx = np.zeros(len(px), dtype=int)
+    for cname, (_, mix) in FIELD_SPECS.items():
+        sel = (~pflw) & (pcls == cname)
+        if not sel.any():
+            continue
+        pn = [n for n, _ in mix]
+        pw = np.array([w for _, w in mix], dtype=float)
+        pick = np.minimum(np.searchsorted(np.cumsum(pw) / pw.sum(), u_mesh[sel], side="right"), len(pn) - 1)
+        mesh_idx[sel] = np.array([mesh_names.index(n) for n in pn])[pick]
+    if pflw.any():
+        pn = [n for n, _ in FIELD_FLOWER_MIX]
+        pw = np.array([w for _, w in FIELD_FLOWER_MIX], dtype=float)
+        pick = np.minimum(np.searchsorted(np.cumsum(pw) / pw.sum(), u_mesh[pflw], side="right"), len(pn) - 1)
+        mesh_idx[pflw] = np.array([mesh_names.index(n) for n in pn])[pick]
+
+    ext = np.array([(GROUND_COVER[n].hx, GROUND_COVER[n].hy) for n in mesh_names])[mesh_idx]
+    rng = np.array([COVER_SCALE.get(n, GRASS_SCALE) for n in mesh_names])[mesh_idx]
+    lo = rng[:, 0]
+    s = lo + u_scale * (rng[:, 1] - lo)
+    far_boost = (~pflw) & (d > FIELD_FAR_M)
+    s = np.where(far_boost, s * FIELD_FAR_SCALE, s)
+
+    clear = _ring_clearance(edge, xy, ext[:, 0] * s, ext[:, 1] * s, yaw, 0.5)
+    fine = clear >= need
+    reach = (d - clear) / np.maximum(s, 1e-6)
+    t_shrink = ~fine & (reach > 1e-6)
+    s2 = np.where(t_shrink, (d - need) / np.where(t_shrink, reach, 1.0) * 0.95, s)
+    t_shrink &= s2 >= 0.65 * lo
+    if t_shrink.any():
+        c2 = _ring_clearance(edge, xy[t_shrink], ext[t_shrink, 0] * s2[t_shrink], ext[t_shrink, 1] * s2[t_shrink], yaw[t_shrink], 0.5)
+        fit = np.flatnonzero(t_shrink)[c2 >= need[t_shrink]]
+        s[fit], fine[fit] = s2[fit], True
+    if on_road is not None and fine.any():
+        f = np.flatnonzero(fine)
+        hit = _on_other_road(on_road, xy[f], ext[f, 0] * s[f], ext[f, 1] * s[f], yaw[f], clearance)
+        fine[f[hit]] = False
+    if ground is not None and fine.any():
+        wide_f = np.flatnonzero(fine & (ext[:, 0] >= WIDE_GRASS_HX))
+        if len(wide_f):
+            wx, wy = px[wide_f], py[wide_f]
+            sh = 1.5
+            z_ep = ground.sample(wx + sh, wy)
+            z_em = ground.sample(wx - sh, wy)
+            z_np = ground.sample(wx, wy + sh)
+            z_nm = ground.sample(wx, wy - sh)
+            slp = np.hypot((z_ep - z_em) / (2 * sh), (z_np - z_nm) / (2 * sh))
+            steep = (~np.isfinite(slp)) | (slp > WIDE_SLOPE_MAX)
+            fine[wide_f[steep]] = False
+
+    idx = np.flatnonzero(fine)
+    if not len(idx):
+        return [], {}
+    if len(idx) > remaining_cap:
+        idx = idx[np.argsort(_unit(px[idx], py[idx], 640), kind="stable")[:remaining_cap]]
+    g_z = ground.sample(px[idx], py[idx]) if ground is not None else np.zeros(len(idx), dtype=float)
+    g_z = np.where(np.isfinite(g_z), g_z, 0.0)
+    counts: dict[str, int] = {}
+    items: list[dict] = []
+    for k, i in enumerate(idx):
+        cn = "wildflower" if pflw[i] else str(pcls[i])
+        counts[cn] = counts.get(cn, 0) + 1
+        items.append(
+            {
+                "x": float(px[i]),
+                "y": float(py[i]),
+                "ground": float(g_z[k]),
+                "mesh": mesh_names[int(mesh_idx[i])],
+                "yaw": round(float(yaw[i]), 4),
+                "scale": round(float(s[i]), 4),
+            }
+        )
+    return items, counts
+
+
 def place_cover(
     stage: Stage,
     cover: dict,
@@ -1083,29 +1643,27 @@ def place_cover(
     on_road=None,
     walled=None,
     loose=None,
+    buildings: list[dict] | None = None,
+    ground=None,
 ) -> dict:
-    """Grass clumps, low plants, bushes and stones (plan): {"grass" | "shrub" | "stone": [{x, y, ground, mesh, yaw,
-    scale}], "zones": {zone: clumps}, "left_out": {reason: n}}. The grass by its zone (the roadside band: _roadside;
-    GRASS_MIX, FAR_GRASS), each plant its mesh's scale (COVER_SCALE). Each one's plan box (its mesh's, turned and scaled) clears the road's edge by
-    the clearance, and by keep_out(along, side) m where that is more (a ditch: _ditch_keep_out); a clump or low plant
-    that does not is made smaller (down to MIN_FIT of its smallest scale), a bush turned or made smaller as a tree,
-    else left out. on_road(points) -> bool: the road found as an area (side roads, junction corners, widenings),
-    which the mesh draws as road too; a box that comes within the clearance of it is left out. walled(d, along, side)
-    -> bool: where a wall or a rock face stands (_walls): no grass there. loose(along) -> bool: where the road is not
-    tarmac (its roadside is barer). by_ref: the builder places them by reference (caps)."""
+    """Grass clumps, low plants, bushes, hedges and stones (plan)."""
     cfg = stage.config.scenery
     clearance = max(cfg.clearance_m, SCENERY_CLEARANCE_M) + SAFETY
     style = palette_name(stage)
     zones = ("edge", "near", "mid", "far")
-    out = {"grass": [], "shrub": [], "stone": [], "zones": dict.fromkeys(zones, 0),
+    out = {"grass": [], "shrub": [], "hedge": [], "stone": [], "zones": dict.fromkeys(zones, 0),
+           "field_cover": {},
            "left_out": {"too close": 0, "on a side road": 0, "over the limit": 0}}  # fmt: skip
-    if not cfg.ground_cover or not cover:
+    if not cfg.ground_cover:
         return out
+    cover = cover or {}
     band = min(cfg.max_distance_m, cfg.cover_band_m)
     mixes = GRASS_MIX.get(style, GRASS_MIX["mediterranean"])
     far = FAR_GRASS.get(style, FAR_GRASS["mediterranean"])
     dens = cfg.grass_density if cfg.grass_density in GRASS_KEEP else "normal"
     stone_meshes = stones()
+    shrub_meshes = SHRUB_PALETTES.get(style, SHRUBS)
+    hedge_meshes = HEDGE_PALETTES.get(style, ())
     grass = np.asarray(cover.get("grass", []), float).reshape(-1, 4)
     if len(grass):
         far_off = edge(grass[:, :2]) > EDGE_M
@@ -1116,7 +1674,7 @@ def place_cover(
     else:
         low = grass
     for kind, pts in (("grass", grass), ("low", low), ("stone", cover.get("stone", [])),
-                      ("shrub", cover.get("shrub", []))):  # fmt: skip
+                      ("shrub", cover.get("shrub", [])), ("hedge", cover.get("hedge", []) if hedge_meshes else [])):  # fmt: skip
         if not len(pts) or (kind == "stone" and not stone_meshes):
             continue
         q = np.asarray(pts, float)
@@ -1124,7 +1682,7 @@ def place_cover(
         need = np.full(len(q), clearance)
         if keep_out is not None:
             need = np.maximum(need, keep_out(m, side))
-        lim = cfg.max_distance_m if kind in ("grass", "shrub") else band
+        lim = cfg.max_distance_m if kind in ("grass", "shrub", "hedge") else band
         ok = (along[0] <= m) & (m <= along[1]) & (d <= lim) & (d >= need)
         if kind == "low":  # none moved into the roadside band: it has its own
             ok &= d > EDGE_M
@@ -1135,6 +1693,8 @@ def place_cover(
             keep = np.array([1.0, GRASS_KEEP[dens], GRASS_KEEP[dens], FAR_KEEP[dens]])[zone]
             ok &= _unit(q[:, 0], q[:, 1], 99) < keep
         q, d, need, zone = q[ok], d[ok], need[ok], zone[ok]
+        if not len(q):
+            continue
         x, y = q[:, 0], q[:, 1]
         salt = len(kind)
         yaw = _unit(x, y, salt) * 2 * np.pi
@@ -1171,14 +1731,35 @@ def place_cover(
             mesh = np.minimum((u_mesh * len(mesh_names)).astype(int), len(mesh_names) - 1)
             ext = np.array([stone_meshes[n][1:3] for n in mesh_names])[mesh] / 2
             s = (STONE_SIZE[0] + u_scale * (STONE_SIZE[1] - STONE_SIZE[0])) / np.maximum(ext.max(axis=1) * 2, 1e-3)
+        elif kind == "hedge":
+            mesh_names = list(hedge_meshes)
+            h_chm = np.maximum(q[:, 3], SHRUB_MIN_H)
+            low_pool = [i for i, n in enumerate(mesh_names) if n in ("SilverbirchWales07", "SilverbirchWales08")] or [0]
+            hi_pool = [i for i, n in enumerate(mesh_names) if n in ("Silverbirch04", "SilverbirchWales08", "Boxthorn01")] or list(range(len(mesh_names)))
+            low_arr, hi_arr = np.array(low_pool, int), np.array(hi_pool, int)
+            pick_low = low_arr[np.minimum((u_mesh * len(low_arr)).astype(int), len(low_arr) - 1)]
+            pick_hi = hi_arr[np.minimum((u_mesh * len(hi_arr)).astype(int), len(hi_arr) - 1)]
+            mesh = np.where(h_chm < 2.0, pick_low, pick_hi)
+            ext = np.array([(TREE_MESHES[n].hx, TREE_MESHES[n].hy) for n in mesh_names])[mesh]
+            mh = np.array([TREE_MESHES[n].height for n in mesh_names])[mesh]
+            s = np.clip(np.clip(h_chm / mh, 0.55, 1.15) * (0.9 + 0.2 * u_scale), 0.5, 1.25)
         else:
-            mesh_names = list(SHRUBS)
-            mesh = np.minimum((u_mesh * len(SHRUBS)).astype(int), len(SHRUBS) - 1)
-            ext = np.array([(TREE_MESHES[n].hx, TREE_MESHES[n].hy) for n in SHRUBS])[mesh]
-            mh = np.array([TREE_MESHES[n].height for n in SHRUBS])[mesh]
-            s = np.clip(np.maximum(q[:, 3], SHRUB_MIN_H) / mh, *SHRUB_SCALE)
-        # the box clears the road at the yaw drawn: one query for them all (a clump at 0.5 m, a bush as a tree)
-        step = BOX_STEP if kind == "shrub" else 0.5
+            mesh_names = list(shrub_meshes)
+            if shrub_meshes == SHRUBS:
+                mesh = np.minimum((u_mesh * len(mesh_names)).astype(int), len(mesh_names) - 1)
+                mh = np.array([TREE_MESHES[n].height for n in mesh_names])[mesh]
+                s = np.clip(np.maximum(q[:, 3], SHRUB_MIN_H) / mh, *SHRUB_SCALE)
+            else:
+                cand_h = np.array([TREE_MESHES[n].height for n in mesh_names])
+                target = np.maximum(q[:, 3], SHRUB_MIN_H)
+                order = np.argsort(np.abs(np.log(target[:, None] / cand_h[None, :])), axis=1)
+                k = min(2, len(mesh_names))
+                mesh = order[np.arange(len(q)), np.minimum((u_mesh * k).astype(int), k - 1)]
+                mh = cand_h[mesh]
+                s = np.clip(target / mh, 0.35, 1.25)
+            ext = np.array([(TREE_MESHES[n].hx, TREE_MESHES[n].hy) for n in mesh_names])[mesh]
+        # the box clears the road at the yaw drawn: one query for them all (a clump at 0.5 m, a bush/hedge as a tree)
+        step = BOX_STEP if kind in ("shrub", "hedge") else 0.5
         clear = _ring_clearance(edge, q[:, :2], ext[:, 0] * s, ext[:, 1] * s, yaw, step)
         fine = clear >= need
         if lo is not None:  # a clump too close made smaller: its box's reach towards the road shrinks with it
@@ -1190,7 +1771,7 @@ def place_cover(
                 c2 = _ring_clearance(edge, q[t, :2], ext[t, 0] * s2[t], ext[t, 1] * s2[t], yaw[t], step)
                 fit = np.flatnonzero(t)[c2 >= need[t]]
                 s[fit], fine[fit] = s2[fit], True
-        elif kind == "shrub" and not fine.all():  # turned or made smaller, as a tree
+        elif kind in ("shrub", "hedge") and not fine.all():  # turned or made smaller, as a tree
             f = np.flatnonzero(~fine)
             s2, y2, ok2 = fit_trees(edge, q[f, :2], ext[f, 0], ext[f, 1], s[f], yaw[f], need[f])
             f = f[ok2]
@@ -1214,6 +1795,22 @@ def place_cover(
         out[key] += [{"x": float(q[i, 0]), "y": float(q[i, 1]), "ground": float(q[i, 2]),
                       "mesh": mesh_names[mesh[i]], "yaw": round(float(yaw[i]), 4), "scale": round(float(s[i]), 4)}
                      for i in idx]  # fmt: skip
+    rem_grass = caps(by_ref)["grass"] - len(out["grass"])
+    field_items, field_counts = _field_cover(
+        stage,
+        edge,
+        along,
+        by_ref,
+        rem_grass,
+        keep_out=keep_out,
+        on_road=on_road,
+        walled=walled,
+        buildings=buildings,
+        ground=ground,
+    )
+    if field_items:
+        out["grass"].extend(field_items)
+        out["field_cover"] = field_counts
     return out
 
 
@@ -1294,7 +1891,9 @@ def _ditch_keep_out(plan):
     for k in ("left", "right"):
         dug = np.asarray(plan.ditch_depth[k]) > 0
         fin = getattr(plan, "ditch_finish", {}).get(k, np.full(len(dug), None, dtype=object))
-        w[k] = np.where(dug, np.where(fin == "earth", 0.0, np.where(fin == "gravel", VERGE, VERGE + DITCH_KEEP)), 0.0)
+        sw = np.asarray(getattr(plan, "sidewalk", {}).get(k, np.zeros(len(dug), dtype=bool)), dtype=bool)
+        base = np.where(dug, np.where(fin == "earth", 0.0, np.where(fin == "gravel", VERGE, VERGE + DITCH_KEEP)), 0.0)
+        w[k] = np.where(sw, VERGE + DITCH_KEEP, base)
     if not any(v.any() for v in w.values()):
         return None
 
@@ -1519,22 +2118,25 @@ def _low_points(grass: list, share: float) -> np.ndarray:
 
 
 def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tuple[float, float], s0: float, s1: float,
-                  roadside=None, mesh=None, loose=None, road_mesh=None):  # fmt: skip
+                  roadside=None, mesh=None, loose=None, road_mesh=None, out_dir: Path | None = None,
+                  mat_bank: CustomMaterialBank | None = None):  # fmt: skip
     """The IR `objects` block of the trees and buildings (None when there are none), the render prototypes
-    (template -> (positions, normals, triangles, material)) and what was placed (plan; for the preview). roadside:
-    the roadside plan (export/roadside.py), whose lined ditches and walls the ground cover keeps out of. mesh: the
-    ground as it is built (mesh_ground.MeshGround), which the grass stands on, in the ditches too (None: ground).
-    loose(along) -> bool: where the road is not tarmac (place_cover). road_mesh: mesh's road alone (a MeshGround too),
-    which the ground cover keeps off; without it, off the road found in the imagery and the points (_road_areas)."""
-    on = stage.config.scenery.enabled  # off: the trees planted by hand only
+    (template -> (positions, normals, triangles, material) or TexturedMesh) and what was placed (plan; for the preview)."""
+    on = stage.config.scenery.enabled  # off: the trees planted by hand / free custom buildings only
     trees, blds = load(stage) if on else ([], [])
     cover_pts = load_cover(stage) if on else {}
     by_ref = by_reference()
     filled = fields_filled(stage) if by_ref else []  # copied into the visuals, there is no room for them
     classes = class_lookup(stage.area) if filled else None
-    found = bool(trees or blds or any(cover_pts.get(k) for k in ("grass", "shrub", "stone")) or classes)
+    surf_patches = list(getattr(getattr(stage.config, "terrain_edits", None), "surface_patches", ()) or ())
+    if classes is not None and surf_patches:
+        from .terrain_edits import wrap_class_lookup
+
+        classes = wrap_class_lookup(classes, surf_patches, stage.area.crs)
+    found = bool(trees or blds or any(cover_pts.get(k) for k in ("grass", "shrub", "hedge", "stone")) or classes)
     by_hand = planted(stage)
-    if not found and not by_hand:
+    has_free_blds = bool(_free_custom_buildings(stage))
+    if not found and not by_hand and not has_free_blds:
         return None, {}, None
     if by_hand:  # on the ground as it is there; none beyond the terrain
         g = ground.sample(np.array([t["x"] for t in by_hand]), np.array([t["y"] for t in by_hand]))
@@ -1546,7 +2148,7 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
     placed["found"] = found
     on_road = _road_areas(stage) if road_mesh is None else _drawn_roads(road_mesh, edge)
     cover = place_cover(stage, cover_pts, edge, along, by_ref, _ditch_keep_out(roadside), on_road,
-                        _walls(roadside), loose)  # fmt: skip
+                        _walls(roadside), loose, buildings=placed["buildings"], ground=ground)  # fmt: skip
 
     def height_at(x, y, fallback):
         g = ground.sample(np.atleast_1d(x), np.atleast_1d(y))
@@ -1570,8 +2172,9 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
         cover["grass"] += fields["grass"]
         cover["left_out"]["over the limit"] += fields["over the limit"]
         placed["fields"] = fields["fields"]
-    placed["cover"] = {k: cover[k] for k in ("grass", "shrub", "stone")}
+    placed["cover"] = {k: cover[k] for k in ("grass", "shrub", "hedge", "stone")}
     placed["grass_zones"] = cover["zones"]
+    placed["field_cover"] = cover.get("field_cover") or {}
     for k, v in cover["left_out"].items():
         placed["left_out"][f"ground cover {k}"] = v
     ox, oy = origin
@@ -1595,7 +2198,101 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
         instances.append({"id": tid, "template": tpl, "kind": "basic", "tag": None, "transform": {
             "position": [round(t["x"] - ox, 3), round(z, 3), round(oy - t["y"], 3)],
             "rotation": tq[i], "scale": [t["scale"]] * 3, "matrix": None}})  # fmt: skip
+    extra_templates: dict[str, dict] = {}
+    own_bank = mat_bank is None
+    if mat_bank is None:
+        mat_bank = CustomMaterialBank()
+    style = palette_name(stage)
+    lib = (
+        _active_building_library(stage, style, force_discover=True)
+        if any(b.get("custom_lib") for b in placed["buildings"])
+        else None
+    )
+    norm_mats = normandy_materials() if any(b.get("custom_simple") for b in placed["buildings"]) else {}
     for i, b in enumerate(placed["buildings"]):
+        clb = b.get("custom_lib")
+        if clb is not None and lib is not None and clb["id"] in lib.by_id:
+            entry = lib.by_id[clb["id"]]
+            use_lod = bool(clb.get("lod")) and entry.lod_file is not None
+            loaded = entry.lod_mesh() if use_lod else entry.mesh()
+            if loaded is None:
+                loaded = entry.mesh()
+                use_lod = False
+            tpl = _lib_template(entry.id, lod=use_lod)
+            if tpl not in extra_templates:
+                col_h = loaded.height - loaded.min_y
+                col_cy = 0.5 * (loaded.height + loaded.min_y)
+                shape = collider(
+                    tpl,
+                    "box",
+                    {"width": loaded.length, "height": col_h, "length": loaded.width},
+                    (0.0, col_cy, 0.0),
+                    "sConcrete",
+                    "PM_WallConcrete",
+                )
+                extra_templates[tpl] = _template(tpl, shape)
+                meshes[tpl] = loaded.to_textured_mesh()
+                mat_bank.register_many(loaded.materials)
+            ring = _box_ring(np.array([b["x"], b["y"]]), b["length"] / 2, b["width"] / 2, clb["yaw"], 1.0)
+            g = height_at(np.r_[b["x"], ring[:, 0]], np.r_[b["y"], ring[:, 1]], b["ground"])
+            skirt = max(0.0, -loaded.min_y * clb["sy"] - 0.15)
+            base = min(float(g[0]), float(g.min()) + skirt) if skirt > 0.0 else float(g.min()) - BLD_SINK
+            instances.append(
+                {
+                    "id": f"custom_bld_{i}",
+                    "template": tpl,
+                    "kind": "basic",
+                    "tag": None,
+                    "transform": {
+                        "position": [round(b["x"] - ox, 3), round(base, 3), round(oy - b["y"], 3)],
+                        "rotation": yaw_quat(clb["yaw"]),
+                        "scale": [clb["sx"], clb["sy"], clb["sz"]],
+                        "matrix": None,
+                    },
+                }
+            )
+            continue
+        csim = b.get("custom_simple")
+        if csim is not None:
+            wm, rm, er = csim["wall"], csim["roof"], csim["eave_ratio"]
+            tpl = _simple_template(wm, rm, er)
+            if tpl not in extra_templates:
+                col_h = 1.0 + SIMPLE_SKIRT_RATIO
+                col_cy = 0.5 * (1.0 - SIMPLE_SKIRT_RATIO)
+                shape = collider(
+                    tpl,
+                    "box",
+                    {"width": 1.0, "height": col_h, "length": 1.0},
+                    (0.0, col_cy, 0.0),
+                    "sConcrete",
+                    "PM_WallConcrete",
+                )
+                extra_templates[tpl] = _template(tpl, shape)
+                meshes[tpl] = make_simple_gable_mesh(eave_ratio=er, wall_mat=wm, roof_mat=rm)
+                mat_bank.register(wm, norm_mats[wm])
+                mat_bank.register(rm, norm_mats[rm])
+                mat_bank.register("norm_plinth", norm_mats["norm_plinth"])
+            ring = _box_ring(np.array([b["x"], b["y"]]), b["length"] / 2, b["width"] / 2, b["angle"], 1.0)
+            g = height_at(np.r_[b["x"], ring[:, 0]], np.r_[b["y"], ring[:, 1]], b["ground"])
+            tall_est = max(float(b["top"]) - float(g[0]), 2.8)
+            skirt = max(0.0, SIMPLE_SKIRT_RATIO * tall_est - 0.15)
+            base = min(float(g[0]), float(g.min()) + skirt)
+            tall = max(float(b["top"]) - base, 2.8)
+            instances.append(
+                {
+                    "id": f"simple_bld_{i}",
+                    "template": tpl,
+                    "kind": "basic",
+                    "tag": None,
+                    "transform": {
+                        "position": [round(b["x"] - ox, 3), round(base, 3), round(oy - b["y"], 3)],
+                        "rotation": yaw_quat(csim["yaw"]),
+                        "scale": [round(b["length"], 3), round(tall, 3), round(b["width"], 3)],
+                        "matrix": None,
+                    },
+                }
+            )
+            continue
         h = b.get("house")
         if h is not None:  # a game house: its origin on the ground, its foundation reaching under the lowest corner
             m = HOUSES[h["name"]]
@@ -1622,31 +2319,39 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
                                         "rotation": yaw_quat(b["angle"]),
                                         "scale": [round(b["length"], 3), round(tall, 3), round(b["width"], 3)],
                                         "matrix": None}})  # fmt: skip
-    sink = {"grass": GRASS_SINK, "shrub": 0.1, "stone": None}
+    sink = {"grass": GRASS_SINK, "shrub": 0.1, "hedge": 0.25, "stone": None}
     stone_meshes = stones()
-    for kind in ("grass", "shrub", "stone"):
+    for kind in ("grass", "shrub", "hedge", "stone"):
         cs = cover[kind]
         if not cs:
             continue
-        # the ground under them all and their turns at once (one by one: most of the export's time at 100,000 clumps)
         cx, cy = np.array([c["x"] for c in cs]), np.array([c["y"] for c in cs])
         zs = height_at(cx, cy, np.array([c["ground"] for c in cs]))
         quats = yaw_quats(np.array([c["yaw"] for c in cs]))
         flat = np.zeros(len(cs), bool)
         if kind == "grass":  # on the ground as built, and square to it
             flat = np.array([GROUND_COVER[c["mesh"]].top < FLAT_TOP for c in cs])
-            # a field's patch: over its own width
-            wide = {v[1]: FIELD_ROUND * max(GROUND_COVER[v[1]].hx, GROUND_COVER[v[1]].hy) for v in FIELDS.values()}
-            h = np.array([wide[c["mesh"]] * c["scale"] if c["mesh"] in wide else TILT_STEP for c in cs])
+            wide_sheet = np.array([GROUND_COVER[c["mesh"]].hx >= WIDE_GRASS_HX for c in cs])
+            wide_map = {v[1]: FIELD_ROUND * max(GROUND_COVER[v[1]].hx, GROUND_COVER[v[1]].hy) for v in FIELDS.values()}
+            h = np.array(
+                [
+                    wide_map[c["mesh"]] * c["scale"]
+                    if c["mesh"] in wide_map
+                    else (1.5 if wide_sheet[j] else TILT_STEP)
+                    for j, c in enumerate(cs)
+                ]
+            )
             zs = built(cx, cy, zs)
             ge = (built(cx + h, cy, zs) - built(cx - h, cy, zs)) / (2 * h)
             gn = (built(cx, cy + h, zs) - built(cx, cy - h, zs)) / (2 * h)
             quats = _tilt(ge, gn, quats)
+        else:
+            wide_sheet = np.zeros(len(cs), bool)
         quats = quats.tolist()
         for i, c in enumerate(cs):
             if kind == "grass":
                 path, top = GROUND_COVER[c["mesh"]].path, GROUND_COVER[c["mesh"]].top
-            elif kind == "shrub":
+            elif kind in ("shrub", "hedge"):
                 path, top = TREE_MESHES[c["mesh"]].path, TREE_MESHES[c["mesh"]].height
             else:
                 st = stone_meshes[c["mesh"]]
@@ -1659,7 +2364,7 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
                 st = stone_meshes[c["mesh"]]
                 z -= (st.z0 + 0.3 * (st.top - st.z0)) * c["scale"]
             else:
-                z += FLAT_LIFT if flat[i] else -sink[kind]
+                z += FLAT_LIFT if flat[i] else -(WIDE_GRASS_SINK if wide_sheet[i] else sink[kind])
             instances.append({"id": f"{kind}_{i}", "template": tpl, "kind": "basic", "tag": None, "transform": {
                 "position": [round(c["x"] - ox, 3), round(z, 3), round(oy - c["y"], 3)],
                 "rotation": quats[i], "scale": [c["scale"]] * 3, "matrix": None}})  # fmt: skip
@@ -1683,8 +2388,13 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
         if house_template(n) in used:  # the builder draws the game's; this box is for the previews
             pos, nrm, tri = _unit_box()
             meshes[house_template(n)] = (pos * np.array([m.ex, m.top, m.ey], np.float32), nrm, tri, "building")
+    if own_bank and out_dir is not None and mat_bank.materials:
+        mat_bank.write(out_dir)
     if not instances:
         return None, {}, placed
+    custom_detailed = sum(b.get("custom_lib") is not None and not b["custom_lib"].get("lod") for b in placed["buildings"])
+    custom_lod = sum(b.get("custom_lib") is not None and bool(b["custom_lib"].get("lod")) for b in placed["buildings"])
+    custom_simple = sum(b.get("custom_simple") is not None for b in placed["buildings"])
     obj = {
         "sources": {"producer": "acr-map-generator scenery (trees and buildings found in the LiDAR point cloud)"},
         "corridor_m": cfg.max_distance_m,
@@ -1694,9 +2404,9 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
             "file": "render/objects.glb",
             "materials": None,
             "prototypes": len(meshes),
-            "triangles": int(sum(len(m[2]) for m in meshes.values())),
+            "triangles": int(sum(_mesh_tris(m) for m in meshes.values())),
         },  # fmt: skip
-        "templates": {**templates(used), **decor_templates(decor_paths)},
+        "templates": {**templates(used), **decor_templates(decor_paths), **extra_templates},
         "instances": instances,
         "scenery": {
             "trees": len(placed["trees"]),
@@ -1706,16 +2416,23 @@ def build_objects(stage: Stage, ground: Ground, cl: np.ndarray, hw, origin: tupl
             "buildings": len(placed["buildings"]),
             "game_houses": sum(b.get("house") is not None for b in placed["buildings"]),
             "facades": sum(b.get("facade") is not None for b in placed["buildings"]),
+            "custom_detailed": custom_detailed,
+            "custom_lod": custom_lod,
+            "custom_simple": custom_simple,
+            "custom_materials": len(mat_bank.materials),
             "grass": len(cover["grass"]),
             "fields": placed.get("fields", {}),
             "shrubs": len(cover["shrub"]),
+            "hedges": len(cover["hedge"]),
             "stones": len(cover["stone"]),
             "left_out": placed["left_out"],
             "mod_bytes": mod_bytes(
                 {
                     "trees": Counter(t["mesh"] for t in placed["trees"]),
                     "houses": Counter(b["house"]["name"] for b in placed["buildings"] if b.get("house") is not None),
-                    "ground_cover": Counter(c["mesh"] for k in ("grass", "shrub", "stone") for c in cover[k]),
+                    "ground_cover": Counter(
+                        c["mesh"] for k in ("grass", "shrub", "hedge", "stone") for c in cover[k]
+                    ),
                 },
                 by_ref,
             ),

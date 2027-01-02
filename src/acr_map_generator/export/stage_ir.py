@@ -43,6 +43,9 @@ from .ground_bake import write_ground_bake
 from .land_cover import write_land_cover
 from .pacenotes import make_pacenotes, road_grip
 from .pacenotes import summary as pacenote_summary
+from .road_surface_feel import RoadFeelContext, braking_corners_from_pacenotes
+from .sculpt import SculptMap, sculpt_path
+from .terrain_edits import SculptedGround, wrap_extra_road
 from .terrain_mesh import ZONES_LIGHT, ZONES_LONG, Frame, build_tiles, least_triangles
 from .vista import build_vista
 
@@ -103,6 +106,87 @@ def _pacenote_edits(stage: Stage, frame, edits: list | None = None) -> list[dict
         x, y = frame.to_stage(*t.transform(*e.at))
         out.append({**e.model_dump(exclude={"at"}), "xy": (float(x), -float(y))})
     return out
+
+
+def _gravel_cut_lines(stage: Stage) -> list[tuple[np.ndarray, float, str]]:
+    """Projected `gravel_cut` polylines `(xy (n, 2), half_width_m, mesh_mat)` for physics surface tagging."""
+    rally_cfg = getattr(stage.config, "rally", None)
+    if rally_cfg is None or not rally_cfg.enabled or not rally_cfg.objects:
+        return []
+    cuts = [o for o in rally_cfg.objects if o.kind == "gravel_cut" and o.line and len(o.line) >= 2]
+    if not cuts:
+        return []
+    to_crs = Transformer.from_crs("EPSG:4326", stage.area.crs, always_xy=True)
+    out: list[tuple[np.ndarray, float, str]] = []
+    for o in cuts:
+        xs, ys = to_crs.transform([p[0] for p in o.line], [p[1] for p in o.line])
+        dens = o.color or "medium"
+        hw_m, mat = {
+            "light": (0.60, "gravel_cut_hard"),
+            "medium": (0.80, "gravel_cut_fine"),
+            "dense": (1.00, "gravel_cut_fine"),
+            "heavy": (1.20, "gravel_cut_fine"),
+        }.get(dens, (0.80, "gravel_cut_fine"))
+        out.append((np.column_stack([xs, ys]).astype(np.float64), hw_m, mat))
+    return out
+
+
+def _point_to_polyline_dist(pts: np.ndarray, line: np.ndarray) -> np.ndarray:
+    """Minimum Euclidean distance from each point in `pts` (m, 2) to segments of `line` (k, 2)."""
+    a, b = line[:-1], line[1:]
+    ab = b - a
+    ab2 = np.maximum((ab * ab).sum(axis=1), 1e-12)
+    best = np.full(len(pts), np.inf, dtype=np.float64)
+    for i in range(len(a)):
+        t = np.clip(((pts - a[i]) @ ab[i]) / ab2[i], 0.0, 1.0)
+        proj = a[i] + t[:, None] * ab[i]
+        d = np.hypot(pts[:, 0] - proj[:, 0], pts[:, 1] - proj[:, 1])
+        best = np.minimum(best, d)
+    return best
+
+
+def _gravel_cut_split(
+    materials: dict, positions: np.ndarray, to_proj, cuts: list[tuple[np.ndarray, float, str]]
+) -> tuple[dict, int]:
+    """Retag road & painted-line collision triangles under `gravel_cut` polylines to `gravel_cut_hard` / `gravel_cut_fine`
+    so the car experiences real gravel grip drop, roughness, FFB, and gravel sound while visuals stay seamless tarmac."""
+    if not cuts:
+        return materials, 0
+    out = dict(materials)
+    moved_total = 0
+    for mat_key in list(out):
+        if not (mat_key.startswith("road_") or mat_key == "road_line"):
+            continue
+        tri = out[mat_key]
+        if len(tri) == 0:
+            continue
+        cen = positions[tri].mean(axis=1)
+        px, py = to_proj(cen[:, 0], cen[:, 1])
+        pts = np.column_stack([px, py])
+        target = np.full(len(tri), "", dtype=object)
+        for line, hw_m, dest_mat in cuts:
+            # Quick bbox reject
+            x0, y0 = line.min(axis=0) - hw_m - 1.0
+            x1, y1 = line.max(axis=0) + hw_m + 1.0
+            cand = np.flatnonzero((pts[:, 0] >= x0) & (pts[:, 0] <= x1) & (pts[:, 1] >= y0) & (pts[:, 1] <= y1))
+            if not len(cand):
+                continue
+            d = _point_to_polyline_dist(pts[cand], line)
+            hit = cand[d <= hw_m]
+            if len(hit):
+                # Prefer finer/looser gravel when two cuts overlap
+                target[hit] = np.where(target[hit] == "gravel_cut_fine", "gravel_cut_fine", dest_mat)
+        changed = target != ""
+        if not changed.any():
+            continue
+        out[mat_key] = tri[~changed]
+        for dest_mat in ("gravel_cut_hard", "gravel_cut_fine"):
+            sel = target == dest_mat
+            if sel.any():
+                moved = tri[sel]
+                moved_total += len(moved)
+                out[dest_mat] = np.vstack([out[dest_mat], moved]) if dest_mat in out else moved
+    return out, moved_total
 
 
 def _rock_split(materials: dict, positions: np.ndarray, to_proj, at) -> dict:
@@ -431,7 +515,17 @@ def _drawn_at(s: np.ndarray, runs: list[dict], menu_surface: str) -> np.ndarray:
 
 
 def _terrain_tiles(
-    stage: Stage, road: _Road, ground, frame: Frame, st: np.ndarray, surface, rs_plan, zones, drawn=None, **coarser
+    stage: Stage,
+    road: _Road,
+    ground,
+    frame: Frame,
+    st: np.ndarray,
+    surface,
+    rs_plan,
+    zones,
+    drawn=None,
+    road_feel: RoadFeelContext | None = None,
+    **coarser,
 ):
     """The road-adaptive terrain mesh's tiles: the road found as an area (side roads, junction corners) is road in the
     mesh too; painted lines on the tarmac ([road_lines]); the roadside's ditches, verge looks and edge strips. drawn: the
@@ -441,13 +535,18 @@ def _terrain_tiles(
 
     labels = SurfaceLabels(stage.area)
     extra = (lambda x, y: labels.name_at(*frame.to_proj(x, y))) if labels.ok else None
+    if stage.config.terrain_edits.surface_patches:
+        extra = wrap_extra_road(extra, stage.config.terrain_edits.surface_patches, stage.area.crs, frame.to_proj)
+        print(f"  surface patches: {len(stage.config.terrain_edits.surface_patches)} annex zone(s) applied")
     paint = None
     if stage.config.road_lines.enabled:  # edge lines, a centre line where the road is wide enough
         from ..process.junctions import side_road_lines
         from .road_lines import plan_lines
         from .road_lines import summary as lines_summary
 
-        paint = plan_lines(road.cl, (road.hl, road.hr), surface, stage.config.road_lines, side_road_lines(stage))
+        paint = plan_lines(
+            road.cl, (road.hl, road.hr), surface, stage.config.road_lines, side_road_lines(stage), crs=stage.area.crs
+        )
         print(f"  road lines: {lines_summary(paint, road.cl)}")
     banks = bank_rows(ground, road.cl, (road.hl, road.hr))
     ds = np.gradient(road.s)
@@ -470,19 +569,26 @@ def _terrain_tiles(
         edge_strip=rs_plan.edge_strip_widths() if rs_plan is not None else None,
         road_lines=paint,
         banks=banks,
+        sidewalk_spec=rs_plan.sidewalk_spec() if rs_plan is not None else None,
+        road_feel=road_feel,
         **coarser,
     )
 
 
-def _collision(tiles, tree: cKDTree, frame: Frame, rock_at, surfaces: dict) -> tuple[np.ndarray, dict]:
+def _collision(
+    tiles, tree: cKDTree, frame: Frame, rock_at, surfaces: dict, gravel_cuts: list | None = None
+) -> tuple[np.ndarray, dict]:
     """The terrain mesh cropped to triangles within CORRIDOR m of the exported line, one primitive per surface code
-    (IR frame); terrain on bare rock as rock."""
+    (IR frame); terrain on bare rock as rock; road under gravel_cut polylines as gravel physics."""
     verts, prims, offset = [], {}, 0
-    rock_n, rock_m2 = 0, 0.0
+    rock_n, rock_m2, gravel_n = 0, 0.0, 0
     for t in tiles:
         keep_v = np.zeros(len(t.positions), dtype=bool)
         sel = {}
         materials = t.materials if rock_at is None else _rock_split(t.materials, t.positions, frame.to_proj, rock_at)
+        if gravel_cuts:
+            materials, g_moved = _gravel_cut_split(materials, t.positions, frame.to_proj, gravel_cuts)
+            gravel_n += g_moved
         for mat, tri in materials.items():
             if len(tri) == 0:
                 continue
@@ -508,6 +614,8 @@ def _collision(tiles, tree: cKDTree, frame: Frame, rock_at, surfaces: dict) -> t
             rock_m2 += float(0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1).sum())
     if rock_at is not None:
         print(f"  rock ground: {rock_n:,} terrain triangles on bare rock, {rock_m2 / 1e4:.2f} ha")
+    if gravel_n:
+        print(f"  gravel apex cuts (physics): {gravel_n:,} road triangles tagged with gravel grip/FFB")
     pos = _to_ir(np.vstack(verts))
     prims = {code: np.vstack(v) for code, v in prims.items()}
     prims = {code: v for code, v in prims.items() if len(v)}  # e.g. a gravel stretch outside this section
@@ -565,15 +673,18 @@ def _objects(
     prototypes written once to render/objects.glb. And with variants (drives), each drive's own rally day items as
     placed (3 · Props), out of the objects: {drive: instances} (rally_objects.drive_objects), {} without. say_part: told
     the part begun (PARTS)."""
+    from .building_library import CustomMaterialBank
+
     cl, hw = road.cl, (road.hl, road.hr)
     objects, proto, glb, own = None, None, None, {}
+    mat_bank = CustomMaterialBank()
     if rs_plan is not None:
         say_part("roadside objects")
         from .mesh_ground import MeshGround
         from .roadside import build_objects, write_preview
 
         objects, proto, lines = build_objects(
-            rs_plan, dtm, cl, hw, road.cf, origin, sec.s0, sec.s1, ground, MeshGround(*mesh, origin)
+            rs_plan, dtm, cl, hw, road.cf, origin, sec.s0, sec.s1, ground, MeshGround(*mesh, origin), mat_bank=mat_bank
         )
         if objects is not None:
             glb = proto  # template space is already y-up
@@ -585,7 +696,8 @@ def _objects(
 
             print(f"  concrete blocks: texture {TEXTURE} ({write_texture(out) / 1024:.0f} KB)")
         write_preview(out / "roadside.geojson", stage.area.crs, rs_plan, lines, cl, hw)
-    if stage.config.scenery.enabled or stage.config.planting.trees:
+    has_custom_blds = any(o.kind == "custom_building" for o in (stage.config.rally.objects or ()))
+    if stage.config.scenery.enabled or stage.config.planting.trees or has_custom_blds:
         say_part("scenery")
         from .mesh_ground import MeshGround
         from .scenery import build_objects as scenery_objects
@@ -598,6 +710,8 @@ def _objects(
             stage, ground, cl, hw, origin, sec.s0, sec.s1, rs_plan, MeshGround(*mesh, origin),
             lambda m: ~paved[np.clip(np.searchsorted(road.s, m, side="right") - 1, 0, len(paved) - 1)],
             MeshGround(mesh[0], {k: v for k, v in mesh[1].items() if k in codes}, origin),
+            out_dir=out,
+            mat_bank=mat_bank,
         )  # fmt: skip
         if sc_placed is None or (stage.config.scenery.enabled and not sc_placed["found"]):
             print(
@@ -614,9 +728,21 @@ def _objects(
                 print(f"  grass by zone: {sc_placed['grass_zones']}")
             if "fields" in sc_placed:
                 print(f"  fields filled: {sc_placed['fields']}")
+            if sc_placed.get("field_cover"):
+                fc = sc_placed["field_cover"]
+                print(
+                    f"  field cover: {sum(fc.values())} patches ({', '.join(f'{k} {v}' for k, v in sorted(fc.items()))})"
+                )
         if sc_obj is not None:
             objects = merge(objects, sc_obj)
             glb = {**(proto if rs_plan is not None and proto else {}), **sc_proto}
+            sc_rep = sc_obj.get("scenery") or {}
+            if sc_rep.get("custom_detailed") or sc_rep.get("custom_lod") or sc_rep.get("custom_simple"):
+                print(
+                    f"  custom buildings: {sc_rep.get('custom_detailed', 0)} detailed (.glb), "
+                    f"{sc_rep.get('custom_lod', 0)} LOD (.glb), {sc_rep.get('custom_simple', 0)} simplified (gable), "
+                    f"{sc_rep.get('custom_materials', 0)} PBR materials"
+                )
             if any("acr_facade" in t for t in sc_obj["templates"].values()):  # the façades' atlas (export/facades.py)
                 from .facades import write_atlas
 
@@ -644,10 +770,12 @@ def _objects(
     if stage.config.rally.enabled or along:  # the rally day: signs, tape, spectators
         say_part("rally day")
         from .mesh_ground import MeshGround
-        from .rally_objects import stage_objects, write_barbed, write_net, write_tape
+        from .rally_objects import stage_objects, write_barbed, write_net, write_power_wire, write_tape
         from .scenery import merge
 
-        ra_obj, ra_mesh, notes, own = stage_objects(stage, road, sec, ground, origin, MeshGround(*mesh, origin), drives)
+        ra_obj, ra_mesh, notes, own = stage_objects(
+            stage, road, sec, ground, origin, MeshGround(*mesh, origin), drives, mat_bank=mat_bank
+        )
         for n in notes:
             print(f"  WARNING: rally day: {n}")
         if ra_obj is not None:
@@ -666,6 +794,12 @@ def _objects(
             if "safety_net" in ra_obj["rally"]:
                 (out / "render").mkdir(exist_ok=True)
                 write_net(out)
+            if "power_line" in ra_obj["rally"]:
+                (out / "render").mkdir(exist_ok=True)
+                write_power_wire(out)
+    if mat_bank.materials or mat_bank.vehicle_liveries:
+        (out / "render").mkdir(exist_ok=True)
+        mat_bank.write(out)
     if glb is not None:
         from .gltf import write_glb_meshes
 
@@ -806,6 +940,20 @@ def export_stage_ir(
     say_part("roadside")
     # Physics ground: the terrain mesh, cropped to the corridor around the exported centreline
     dtm = load_terrain(area)
+    try:
+        sculpt_map = SculptMap.load(sculpt_path(stage.name))
+    except Exception:
+        sculpt_map = None
+    has_sculpt = sculpt_map is not None and not sculpt_map.empty
+    if stage.config.terrain_edits.terrain_patches or has_sculpt:
+        dtm = SculptedGround(dtm, stage.config.terrain_edits.terrain_patches, area.crs, sculpt_map=sculpt_map)
+        if has_sculpt:
+            ss = sculpt_map.summary()
+            print(
+                f"  terrain sculpt 3D: {ss['tiles']} tile(s), {ss['area_m2']:.0f} m2, max |dz| {ss['max_abs_dz']:.2f} m"
+            )
+        if stage.config.terrain_edits.terrain_patches:
+            print(f"  terrain sculpt patches: {len(stage.config.terrain_edits.terrain_patches)} patch(es) applied")
     rock_at = rock_at_of(stage)  # bare rock the scenery step found (None: none): drawn as rock, rockfaces on it
     surface = stage.surface_at(s, cl[:, :2], s)  # per centreline vertex (mixed stages)
     rs_plan, ground = _roadside_and_ground(stage, road, dtm, rock_at, surface, start)
@@ -814,17 +962,35 @@ def export_stage_ir(
     menu_surface = stage.menu_surface(cut_runs(runs, start, finish))  # ACR menu category and mix over the timed length
     # the road's look per vertex: a gravel ditch beside dirt is drawn in its soil
     drawn = _drawn_at(s, runs, menu_surface["category"])
+    gravel_cuts = _gravel_cut_lines(stage)
+    rf_structs = tuple((float(x["from_m"]), float(x["to_m"])) for x in props.get("structures", []))
+    rf_ctx = RoadFeelContext(
+        config=stage.config.road_feel,
+        seed=stage.name,
+        raw_ground=dtm,
+        structures=rf_structs,
+        braking_zones_s=braking_corners_from_pacenotes(pacenotes, s0=s0),
+        start_s=float(start),
+    )
     tree = cKDTree(g.c3[:, :2])
     pos, prims = fit_terrain(
         lambda zones, **coarser: _collision(
-            _terrain_tiles(stage, road, ground, frame, st, surface, rs_plan, zones, drawn, **coarser),
+            _terrain_tiles(stage, road, ground, frame, st, surface, rs_plan, zones, drawn, road_feel=rf_ctx, **coarser),
             tree,
             frame,
             rock_at,
             surfaces,
+            gravel_cuts=gravel_cuts,
         ),
         lambda points, holes: least_triangles(points, holes, tree, CORRIDOR),
     )
+    if rs_plan is not None and any(r["kind"] == "sidewalk" and r.get("line_en") is not None for r in rs_plan.runs):
+        from .mesh_ground import MeshGround
+        from .roadside import append_free_sidewalk_collision
+
+        pos, prims = append_free_sidewalk_collision(
+            pos, prims, rs_plan, ground, MeshGround(pos, prims, (ox, oy)), (ox, oy), surfaces
+        )
     tri_total = sum(len(v) for v in prims.values())
 
     out = ir_dir(stage, ir_id)  # <location>/<stage>/stage_ir/<IR id>/
@@ -843,9 +1009,24 @@ def export_stage_ir(
     ge, gn = frame.to_proj(g.c3[:, 0], g.c3[:, 1])
     ground_bake = write_ground_bake(area, out, ox, oy, np.column_stack([ge, gn]))
     # What the ground is, a class per cell (only where a country's map is read), clear of the drawn road and its lines
-    road_codes = {surfaces[m] for m in (*(x.mesh_material for x in SURFACES.values()), "road_line")}
+    road_codes = {
+        surfaces[m]
+        for m in (*(x.mesh_material for x in SURFACES.values()), "road_line", "gravel_cut_hard", "gravel_cut_fine")
+    }
     drawn = [v for code, v in prims.items() if code in road_codes - {surfaces["terrain"]}]
-    land_cover = write_land_cover(area, out, ox, oy, pos, np.vstack(drawn)) if drawn else None
+    land_cover = (
+        write_land_cover(
+            area,
+            out,
+            ox,
+            oy,
+            pos,
+            np.vstack(drawn),
+            surface_patches=stage.config.terrain_edits.surface_patches or None,
+        )
+        if drawn
+        else None
+    )
 
     say_part("stage file")
     # Self-checks (same intent as the DR2 exporter's validation block)
@@ -931,6 +1112,35 @@ def export_stage_ir(
         "ground_bake": ground_bake,  # render/ground_bake/manifest.json summary (aerial imagery), or None
         # extension: render/land_cover/manifest.json summary; no key without a map (the rest of the file as it was)
         **({"land_cover": land_cover} if land_cover else {}),
+        **(
+            {
+                "service_park": {
+                    "at": [
+                        round(
+                            float(
+                                Transformer.from_crs("EPSG:4326", stage.area.crs, always_xy=True).transform(
+                                    *stage.config.service_park.at
+                                )[0]
+                                - ox
+                            ),
+                            3,
+                        ),
+                        round(
+                            float(
+                                oy
+                                - Transformer.from_crs("EPSG:4326", stage.area.crs, always_xy=True).transform(
+                                    *stage.config.service_park.at
+                                )[1]
+                            ),
+                            3,
+                        ),
+                    ],
+                    "heading_deg": round(float(stage.config.service_park.heading), 1),
+                }
+            }
+            if stage.config.service_park.at is not None
+            else {}
+        ),
         "links": [x.model_dump() for x in stage.config.links],  # extension: reference pages about the real stage
         # extension: menu images copied to menu/ and where each came from ("local" ones are never released)
         "menu": menu_images.copy_to(stage, out),

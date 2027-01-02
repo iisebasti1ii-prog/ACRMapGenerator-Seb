@@ -167,5 +167,9 @@ def test_ditches_and_the_strip_are_in_the_builders_textures_whatever_the_look():
         assert linings["DitchDirtDark"] == ("T_ForestPathXdmpferga_B", 2.0)
         assert linings["VergeEdge"] == linings["DitchGravel"] == ("T_GravelOnSoil_00_BC", 2.0)
         assert "DB0+" not in linings and "RoadLine" not in linings
-    own = {c for m, (c, _) in OTHER_MESH_MATERIALS.items() if m not in ("terrain", "verge", "road_line")}
+    own = {
+        c
+        for m, (c, _) in OTHER_MESH_MATERIALS.items()
+        if m not in ("terrain", "verge", "road_line", "gravel_cut_hard", "gravel_cut_fine")
+    }
     assert set(linings) == own  # the view may read each of them (LINING_TEXTURES)

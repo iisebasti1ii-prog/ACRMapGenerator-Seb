@@ -368,12 +368,13 @@ def stage_states(
         # marshals at the start and the stop zone ([rally] marshals; None: not known) and living crowd (its season;
         # False: not known), its own art and its placement (menu_pictures.for_stage; None: not known). Without a stage file: the defaults; one that does not load: none
         look: dict[str, str] = {}
-        native = marshals = art = None
+        native = marshals = art = sp_choice = None
         crowd: str | bool | None = False
         if st is not None:
             look, native = stage_spec.road_look(st), ntt.stage_value(st)
             marshals, art = stage_spec.marshals(st), menu_pictures.for_stage(st)
             crowd = stage_spec.crowd(st)
+            sp_choice = stage_spec.service_park(st)
         elif not error:
             marshals, art, crowd = False, (None, dict(menu_pictures.DEFAULT)), None
         style = stage_spec.road_style(ir, look) if ir is not None else None
@@ -455,7 +456,13 @@ def stage_states(
                         why.append("the location's tile changed")
                 if "Sky" not in s:  # a country's sky section or the host's: before the sky followed the stage
                     why.append("the sky now follows the stage's place")
-                if "ServicePark" not in s:  # built before the service park stood at the start of the road
+                if sp_choice == "none":
+                    if "ServicePark" in s:
+                        why.append("the service park was turned off")
+                elif sp_choice is not None:
+                    if s.get("ServicePark") != sp_choice:
+                        why.append("the service park changed")
+                elif "ServicePark" not in s:  # built before the service park stood at the start of the road
                     why.append("a service park now stands at the start")
                 if ir is not None and builder_changed(acr, work, builder):
                     why.append("the builder was updated")

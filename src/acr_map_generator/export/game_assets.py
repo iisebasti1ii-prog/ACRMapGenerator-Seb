@@ -769,12 +769,19 @@ MORE_TREES = {
         2154,
     ),  # bottom -0.9  # its foot 0.9 m below the origin
     "Silverbirch06": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch06", 18.1, 8.5, 8.6, 3508),
+    "Silverbirch07": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch07", 1.7, 0.7, 0.8, 531),
     "Silverbirch08": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch08", 2.8, 1.1, 1.1, 579),
     "Silverbirch11": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch11", 10.2, 2.7, 2.3, 1280),
     "Silverbirch12": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch12", 18.1, 3.6, 4.1, 2716),
     "Silverbirch13": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch13", 18.8, 6.3, 6.1, 3596),
     "Silverbirch14": ("/Game/Foliage/Trees/Silverbirch/SM_Silverbirch14", 15.8, 6.2, 6.9, 2364),
+    "SilverbirchWales07": ("/Game/Foliage/Trees/SilverbirchWales/SM_SilverbirchWales07", 1.7, 0.7, 0.8, 531),
     "SilverbirchWales08": ("/Game/Foliage/Trees/SilverbirchWales/SM_SilverbirchWales08", 2.8, 1.1, 1.1, 579),
+    # Broadleaf hedges (acr-ref mesh-uv): Hedge01/02 are long along UE Y (IR Z); Hedge07/08 along UE X (IR X)
+    "Hedge01": ("/Game/Foliage/Trees/Hedge/SM_Hedge01", 0.8, 0.5, 2.7, 3250),
+    "Hedge02": ("/Game/Foliage/Trees/Hedge/SM_Hedge02", 2.1, 0.4, 3.5, 5118),
+    "Hedge07": ("/Game/Foliage/Trees/Hedge/SM_Hedge07", 0.8, 2.5, 1.2, 5444),  # bottom -1.1
+    "Hedge08": ("/Game/Foliage/Trees/Hedge/SM_Hedge08", 1.1, 2.9, 2.4, 8550),
     "Spruce01": ("/Game/Foliage/Trees/Spruce/SM_Spruce01", 22.5, 4.3, 4.6, 5702),
     "Spruce02": ("/Game/Foliage/Trees/Spruce/SM_Spruce02", 18.1, 3.1, 3.1, 5555),
     "Spruce04": ("/Game/Foliage/Trees/Spruce/SM_Spruce04", 3.1, 1.9, 1.6, 723),
@@ -886,6 +893,53 @@ MORE_PALETTES = {
         "olive": ["Olivetree01", "Olivetree02", "Olivetree03"],  # scenery.MESHES: no olive among the others
         "orchard": ["Silverbirch04", "Silverbirch11", "Blackmaple02", "Blackmaple03"],
         "garden": ["Silverbirch04", "Silverbirch11", "Spruce08", "Blackmaple02", "Silverbirch14"],
+    },
+    "bocage": {
+        "conifer": [
+            "Blackpine08",
+            "Larch04",
+            "Spruce08",
+            "Blackpine05",
+            "Blackpine04",
+            "Spruce06",
+            "Blackpine03",
+            "Spruce02",
+            "Blackpine06",
+            "Larch02",
+            "Blackpine01",
+            "Spruce05",
+            "Larch06",
+            "Spruce01",
+            "Blackpine10",
+        ],
+        "broadleaf": [
+            "SilverbirchWales07",
+            "SilverbirchWales08",
+            "Silverbirch08",
+            "Silverbirch04",
+            "Silverbirch11",
+            "Blackmaple02",
+            "Blackmaple03",
+            "Silverbirch14",
+            "Silverbirch03",
+            "Silverbirch12",
+            "Silverbirch01",
+            "Silverbirch02",
+            "Silverbirch06",
+            "Silverbirch13",
+            "Blackmaple01",
+            "Blackmaple06",
+        ],
+        "olive": ["Silverbirch04", "Silverbirch11", "Blackmaple02"],
+        "orchard": ["SilverbirchWales08", "Silverbirch04", "Silverbirch11", "Blackmaple02", "Blackmaple03"],
+        "garden": [
+            "SilverbirchWales07",
+            "SilverbirchWales08",
+            "Silverbirch04",
+            "Silverbirch11",
+            "Blackmaple02",
+            "Silverbirch14",
+        ],
     },
     "boreal": {
         "conifer": [
@@ -1527,6 +1581,7 @@ MORE_HOUSES = {
 MORE_HOUSE_STYLES = {
     "boreal": ("SweVar",),
     "temperate": ("FraSav", "ItaLiv", "WalCom", "MonSis", "MonBol"),
+    "bocage": ("FraSav", "WalCom"),
 }
 
 # Loose stones and boulders to scatter on bare rock beside a road: name -> (package, extent along the mesh's x and its y,
