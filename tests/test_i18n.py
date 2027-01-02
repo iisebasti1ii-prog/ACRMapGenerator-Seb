@@ -59,7 +59,7 @@ def test_each_language_folder_holds_the_parts_and_a_key_is_in_one_part_only():
             assert key not in seen, f"{key} is in both {seen.get(key)}.json and {part}.json"
             seen[key] = part
             # a part's keys begin with its name (app.json: the top bar, Settings, About, the update, common words)
-            assert part == "app" or key.startswith(f"{part}."), f"{part}.json: {key} should begin with {part}."
+            assert part in ("app", "normandie") or key.startswith(f"{part}."), f"{part}.json: {key} should begin with {part}."
 
 
 def _base(key: str) -> str:

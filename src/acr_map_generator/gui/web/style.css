@@ -774,15 +774,6 @@ body.replay-tv :is(#v3-legend, #v3-mode-orbit, #v3-mode-drive) { display: none; 
 #v3-hud button, #v3-hud select { background: var(--panel); }
 #v3-hud button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
 #v3-hud .sep { width: 1px; height: 20px; background: var(--line); }
-#v3-sculpt-bar { position: absolute; left: 10px; top: 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
-  background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 6px 10px;
-  box-shadow: 0 4px 14px rgba(0,0,0,.22); z-index: 660; }
-#v3-sculpt-bar[hidden] { display: none; }
-#v3-sculpt-bar button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-#v3-sculpt-bar .sep { width: 1px; height: 18px; background: var(--line); }
-#v3-sculpt-bar .v3-sl { display: flex; align-items: center; gap: 5px; font-size: 12px; }
-#v3-sculpt-bar .v3-sl input[type="range"] { width: 76px; margin: 0; }
-#v3-sculpt-bar .v3-sl output { min-width: 34px; font-variant-numeric: tabular-nums; }
 /* the layers: a column at the bottom right, as the map's legend (#278); while driving at the left, above the
    Drive bar: the minimap has that corner */
 #v3-layers { position: absolute; right: 10px; bottom: 14px; display: flex; flex-direction: column; gap: 4px;
@@ -1118,8 +1109,6 @@ button.todo:hover { background: var(--todo-hover); border-color: var(--todo-hove
 .rally-card[hidden] { display: none; }
 .rally-card input[type=number] { width: 56px; }
 .rally-card .row { flex-wrap: nowrap; white-space: nowrap; }
-.rally-card button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
-.rally-card .magnet-hint { max-width: 260px; white-space: normal; line-height: 1.3; }
 .rally-models { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .rally-models button { padding: 3px 6px; white-space: nowrap; }
 .rally-models button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

@@ -1,0 +1,14 @@
+/* Normandy / Bocage fork styles (kept separate from upstream style.css for conflict-free upgrades) */
+
+#v3-sculpt-bar { position: absolute; left: 10px; top: 48px; display: flex; flex-wrap: wrap; align-items: center; gap: 6px;
+  background: var(--panel); color: var(--text); border: 1px solid var(--line); padding: 6px 10px;
+  box-shadow: 0 4px 14px rgba(0,0,0,.22); z-index: 660; }
+#v3-sculpt-bar[hidden] { display: none; }
+#v3-sculpt-bar button.on { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+#v3-sculpt-bar .sep { width: 1px; height: 18px; background: var(--line); }
+#v3-sculpt-bar .v3-sl { display: flex; align-items: center; gap: 5px; font-size: 12px; }
+#v3-sculpt-bar .v3-sl input[type="range"] { width: 76px; margin: 0; }
+#v3-sculpt-bar .v3-sl output { min-width: 34px; font-variant-numeric: tabular-nums; }
+
+.rally-card button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.rally-card .magnet-hint { max-width: 260px; white-space: normal; line-height: 1.3; }
