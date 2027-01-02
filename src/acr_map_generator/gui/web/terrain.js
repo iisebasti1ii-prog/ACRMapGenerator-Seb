@@ -56,6 +56,8 @@ const byRule = (kind) => ROADSIDE_ORDER.includes(kind);
 // a ditch's lining: its colour on the map (the ditch's blue casing kept)
 const DITCH_FINISH = { concrete: { color: "#b0bec5" }, gravel: { color: "#a1887f" }, earth: { color: "#8d6e3f" } };
 for (const [k, f] of Object.entries(DITCH_FINISH)) Object.defineProperty(f, "name", { get: () => t(`terrain.finish.${k}`), enumerable: true });
+const SIDEWALK_FILL_COLOR = { asphalt: "#546e7a", concrete: "#cfd8dc", grass: "#66bb6a" };
+const OFFSET_KINDS = ["wire_fence", "wooden_fence", "barbed_net", "hedge", "crowd_barrier_line", "tape_line", "barbed_wire", "safety_net"];
 
 const terrain = {
   layer: L.layerGroup(),
@@ -68,7 +70,8 @@ const terrain = {
   roadAuto: {}, // the builder's own road per surface
   preview: null, // preview() of the selected stage: its route and surface stretches
   undo: {}, // stage label -> [{runs} or {marks}]: what was there before each edit (Ctrl+Z)
-  adding: null, // {kind, first: {i, side}, marker}: placing a new run
+  adding: null, // {kind, ...}: placing a new run (road-snapped or mixed/free/closed)
+  magnet: true, // road-edge magnet active by default for roadside tools (toggleable via card button or M)
   cutting: false, // Add a change: the next click on the road starts a new surface
   show: "", // under the roadside: "" the map, "terrain" the LiDAR terrain shaded, "3d" the last build in 3D
   on3d: false, // the 3D view is up (this step's)
@@ -108,6 +111,7 @@ terrain.switchPart = function () {
   if (terrain.sp) terrain.sp.render();
   if (terrain.edits) terrain.edits.render();
   if (terrain.roadLines) terrain.roadLines.render();
+  if (terrain.roadFeel) terrain.roadFeel.render();
   redrawProfile(); // the variant picked's part in Props, the full stage's in Terrain
 };
 
@@ -237,6 +241,7 @@ terrain.none = function (keepView = true) {
   if (terrain.edits) terrain.edits.clear();
   if (terrain.sculpt3d) terrain.sculpt3d.clear();
   if (terrain.roadLines) terrain.roadLines.clear();
+  if (terrain.roadFeel) terrain.roadFeel.clear();
   terrain.layer.clearLayers();
   terrain.drawScenery();
   terrain.clearShow();
@@ -835,7 +840,7 @@ terrain.renderRows = function () {
     ...terrain.kindsHere().map((kind) => {
       const d = ROADSIDE[kind];
       const mine = runs.filter((r) => r.kind === kind);
-      const m = mine.reduce((a, r) => a + (r.to_m - r.from_m), 0);
+      const m = mine.reduce((a, r) => a + terrain.runLengthM(r), 0);
       const pic = el("span", { className: "roadside-icon" });
       pic.innerHTML = `<svg viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">${ICONS[kind]}</svg>`;
       pic.onmouseenter = () => terrain.showRowCard(kind, pic);
@@ -878,11 +883,11 @@ terrain.renderList = function () {
       },
       el("span", { className: "swatch", style: `background:${terrain.colour(r)};border-color:${kind.casing}` }),
       el("span", { className: "km", textContent: km(r.from_m / 1000) }),
-      el("span", { textContent: `${kind.name}, ${terrain.sideName(r.side)} · ${Math.round(r.to_m - r.from_m)} m${terrain.ditchText(r)}` }),
+      el("span", { textContent: `${kind.name}${r.closed ? "" : `, ${terrain.sideName(r.side)}`} · ${Math.round(terrain.runLengthM(r))} m${terrain.ditchText(r)}` }),
       del
     );
     li.onclick = () => {
-      const pts = terrain.offsetLine(r.kind, r.side, r.from_m, r.to_m, r.offset_m);
+      const pts = terrain.runPoints(r);
       if (pts.length) map.fitBounds(L.latLngBounds(pts).pad(0.6), { maxZoom: 18 });
       terrain.hl = r.i;
       if (r.kind === "ditch") terrain.pick(r.i, pts.length ? pts[Math.floor(pts.length / 2)] : null);
@@ -940,6 +945,128 @@ terrain.offsetLineOf = function (v, kind, side, a, b, off = null) {
     const len = Math.hypot(dx, dy) || 1;
     const d = (sg * ((sg > 0 ? L_.left_m : L_.right_m)[i] + off)) / 111320; // degrees of latitude
     out.push([L_.lat[i] + (dx / len) * d, L_.lon[i] - ((dy / len) * d) / c]);
+  }
+  return out;
+};
+// one road-edge point [lat, lon] at centreline index i
+terrain.offsetPoint = function (kind, side, i, off = null) {
+  const v = terrain.view;
+  const L_ = v.line;
+  if (off == null) off = v.offsets[kind];
+  const sg = side === "left" ? 1 : -1;
+  const j0 = Math.max(i - 1, 0),
+    j1 = Math.min(i + 1, L_.m.length - 1);
+  const c = Math.cos((L_.lat[i] * Math.PI) / 180);
+  const dx = (L_.lon[j1] - L_.lon[j0]) * c,
+    dy = L_.lat[j1] - L_.lat[j0];
+  const len = Math.hypot(dx, dy) || 1;
+  const d = (sg * ((sg > 0 ? L_.left_m : L_.right_m)[i] + off)) / 111320;
+  return [L_.lat[i] + (dx / len) * d, L_.lon[i] - ((dy / len) * d) / c];
+};
+// a run's points on the map as [[lat, lon], ...]: its free/mixed polyline if it has one, else offset from the road
+terrain.runPointsOf = function (v, r) {
+  if (r.line && r.line.length) return r.line.map(([lon, lat]) => [lat, lon]);
+  return terrain.offsetLineOf(v, r.kind, r.side, r.from_m, r.to_m, r.offset_m);
+};
+terrain.runPoints = (r) => terrain.runPointsOf(terrain.view, r);
+terrain.runLengthM = function (r) {
+  if (r.line && r.line.length >= 2) {
+    let total = 0;
+    const n = r.line.length;
+    for (let k = 1; k < n; k++) total += map.distance([r.line[k - 1][1], r.line[k - 1][0]], [r.line[k][1], r.line[k][0]]);
+    if (r.closed && n >= 3) total += map.distance([r.line[n - 1][1], r.line[n - 1][0]], [r.line[0][1], r.line[0][0]]);
+    return total;
+  }
+  return Math.max(0, (r.to_m ?? 0) - (r.from_m ?? 0));
+};
+// Ramer-Douglas-Peucker simplification (in metres) for road-expanded sub-segments so free/mixed polylines stay editable
+terrain.simplifyLine = function (pts, tolM = 0.12) {
+  if (pts.length <= 2) return pts;
+  const lat0 = pts[0][0];
+  const c = Math.cos((lat0 * Math.PI) / 180) * 111320;
+  const toXY = ([la, lo]) => [(lo - pts[0][1]) * c, (la - lat0) * 111320];
+  const xy = pts.map(toXY);
+  const keep = new Uint8Array(pts.length);
+  keep[0] = keep[pts.length - 1] = 1;
+  const stack = [[0, pts.length - 1]];
+  while (stack.length) {
+    const [a, b] = stack.pop();
+    const [ax, ay] = xy[a], [bx, by] = xy[b];
+    const dx = bx - ax, dy = by - ay;
+    const lenSq = dx * dx + dy * dy;
+    let maxD = -1, idx = -1;
+    for (let k = a + 1; k < b; k++) {
+      const [px, py] = xy[k];
+      let d;
+      if (lenSq < 1e-9) d = Math.hypot(px - ax, py - ay);
+      else {
+        const u = Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / lenSq));
+        d = Math.hypot(px - (ax + u * dx), py - (ay + u * dy));
+      }
+      if (d > maxD) [maxD, idx] = [d, k];
+    }
+    if (maxD > tolM && idx >= 0) {
+      keep[idx] = 1;
+      stack.push([a, idx], [idx, b]);
+    }
+  }
+  return pts.filter((_, i) => keep[i]);
+};
+// snap to a nearby vertex (12 px screen radius): priority 1 = 1st node of active polyline (closes loop),
+// priority 2 = vertices/endpoints of existing roadside runs
+terrain.snapVertex = function (latlng, excludeRunIdx = null) {
+  const SNAP_PX = 12;
+  const cur = map.latLngToContainerPoint(latlng);
+  const a = terrain.adding;
+  if (excludeRunIdx === null && a && a.nodes && a.nodes.length >= 3) {
+    const p0 = map.latLngToContainerPoint(a.nodes[0].ll);
+    if (cur.distanceTo(p0) <= SNAP_PX) return { ll: a.nodes[0].ll, closeLoop: true };
+  }
+  const v = terrain.view;
+  if (!v || !v.runs) return null;
+  let best = null, bestD = SNAP_PX;
+  const consider = (pt) => {
+    const d = cur.distanceTo(map.latLngToContainerPoint(pt));
+    if (d < bestD) {
+      bestD = d;
+      best = pt;
+    }
+  };
+  for (const r of v.runs) {
+    if (r.i === excludeRunIdx || r.from_m === null || r.off_road) continue;
+    if (r.line && r.line.length) {
+      for (const [lon, lat] of r.line) consider([lat, lon]);
+    } else {
+      const pts = terrain.offsetLine(r.kind, r.side, r.from_m, r.to_m, r.offset_m);
+      if (pts.length) {
+        consider(pts[0]);
+        consider(pts[pts.length - 1]);
+      }
+    }
+  }
+  return best ? { ll: best, existing: true } : null;
+};
+// expand clicked nodes [{ll, road, followRoad}] into a polyline [[lat, lon], ...]:
+// consecutive road-snapped nodes on the same side follow the exact road-edge curve (simplified to 12 cm)
+terrain.expandNodes = function (kind, nodes, off = null) {
+  if (!nodes.length) return [];
+  const L_ = terrain.view.line;
+  const out = [nodes[0].ll];
+  const push = (pt) => {
+    const last = out[out.length - 1];
+    if (!last || map.distance(last, pt) >= 0.05) out.push(pt);
+  };
+  for (let k = 1; k < nodes.length; k++) {
+    const prev = nodes[k - 1], cur = nodes[k];
+    if (cur.followRoad && prev.road && cur.road && prev.road.side === cur.road.side && prev.road.i !== cur.road.i) {
+      const lo = Math.min(prev.road.i, cur.road.i), hi = Math.max(prev.road.i, cur.road.i);
+      const seg = terrain.offsetLine(kind, prev.road.side, L_.m[lo], L_.m[hi], off);
+      if (cur.road.i < prev.road.i) seg.reverse();
+      const simp = terrain.simplifyLine(seg, 0.12);
+      for (let j = 1; j < simp.length; j++) push(simp[j]);
+    } else {
+      push(cur.ll);
+    }
   }
   return out;
 };
@@ -1021,24 +1148,42 @@ terrain.draw = function () {
     if (r.from_m === null || r.off_road) continue;
     if (PART_KINDS.props.includes(r.kind) && !boxOn("props")) continue; // hidden: the legend's box
     const kind = ROADSIDE[r.kind];
-    const pts = terrain.offsetLine(r.kind, r.side, r.from_m, r.to_m, r.offset_m);
+    const pts = terrain.runPoints(r);
+    if (pts.length < 2) continue;
+    const isClosed = !!r.closed && pts.length >= 3;
+    const isIsland = isClosed && r.kind === "sidewalk";
+    const drawPts = isClosed ? [...pts, pts[0]] : pts;
+    const lenM = Math.round(terrain.runLengthM(r));
     // the other step's, or outside the variant's road: drawn faintly, edited there (or with the full stage picked)
     if (!terrain.here(r.kind) || (span && (r.to_m < span.a || r.from_m > span.b))) {
-      // the other step's: drawn faintly, to see what it keeps clear of; edited there
-      L.polyline(pts, { color: kind.casing, weight: 5, opacity: 0.3, interactive: false }).addTo(terrain.layer);
-      L.polyline(pts, { color: terrain.colour(r), weight: 3, opacity: 0.35, interactive: false }).addTo(terrain.layer);
+      if (isIsland) {
+        L.polygon(pts, { color: kind.casing, weight: 4, opacity: 0.3, fillColor: SIDEWALK_FILL_COLOR[r.fill || "asphalt"] || "#546e7a", fillOpacity: 0.2, interactive: false }).addTo(terrain.layer);
+      } else {
+        L.polyline(drawPts, { color: kind.casing, weight: 5, opacity: 0.3, interactive: false }).addTo(terrain.layer);
+        L.polyline(drawPts, { color: terrain.colour(r), weight: 3, opacity: 0.35, interactive: false }).addTo(terrain.layer);
+      }
       continue;
     }
     const style = { opacity: 1 }; // every run on the map is built
-    if (terrain.hl === r.i) L.polyline(pts, { color: "#ffd400", weight: 16, opacity: 0.6, interactive: false }).addTo(terrain.layer); // picked
-    L.polyline(pts, { color: kind.casing, weight: 7, ...style, interactive: false }).addTo(terrain.layer);
+    if (terrain.hl === r.i) L.polyline(drawPts, { color: "#ffd400", weight: 16, opacity: 0.6, interactive: false }).addTo(terrain.layer); // picked
     const picked = terrain.picked === r.i;
-    const pl = L.polyline(pts, { color: terrain.colour(r), weight: picked ? 6 : 4, ...style, ...terrain.dash(r) })
-      .bindTooltip(
-        `${kind.name}, ${terrain.sideName(r.side)} · ${km(r.from_m / 1000)} – ${km(r.to_m / 1000)} (${Math.round(r.to_m - r.from_m)} m)${terrain.ditchText(r)}<br><span class="muted">${t(r.kind === "ditch" ? "terrain.run.tip.ditch" : terrain.gap.of(r) ? "terrain.run.tip.gap" : "terrain.run.tip")}</span>`,
-        { sticky: true }
-      )
-      .addTo(terrain.layer);
+    const tipTitle = isClosed
+      ? `${kind.name} · ${lenM} m${terrain.ditchText(r)}`
+      : `${kind.name}, ${terrain.sideName(r.side)} · ${km(r.from_m / 1000)} – ${km(r.to_m / 1000)} (${lenM} m)${terrain.ditchText(r)}`;
+    const tipHint = t(r.kind === "ditch" ? "terrain.run.tip.ditch" : r.line ? "terrain.run.tip.free" : terrain.gap.of(r) ? "terrain.run.tip.gap" : "terrain.run.tip");
+    let pl;
+    if (isIsland) {
+      const fillCol = SIDEWALK_FILL_COLOR[r.fill || "asphalt"] || "#546e7a";
+      L.polygon(pts, { color: kind.casing, weight: 7, fillColor: fillCol, fillOpacity: 0.38, interactive: false }).addTo(terrain.layer);
+      pl = L.polygon(pts, { color: terrain.colour(r), weight: 4, fillColor: fillCol, fillOpacity: 0.22 })
+        .bindTooltip(`${tipTitle}<br><span class="muted">${tipHint}</span>`, { sticky: true })
+        .addTo(terrain.layer);
+    } else {
+      L.polyline(drawPts, { color: kind.casing, weight: 7, ...style, interactive: false }).addTo(terrain.layer);
+      pl = L.polyline(drawPts, { color: terrain.colour(r), weight: picked ? 6 : 4, ...style, ...terrain.dash(r) })
+        .bindTooltip(`${tipTitle}<br><span class="muted">${tipHint}</span>`, { sticky: true })
+        .addTo(terrain.layer);
+    }
     if (r.kind === "ditch")
       pl.on("click", (e) => {
         if (terrain.adding) return;
@@ -1055,25 +1200,82 @@ terrain.draw = function () {
       L.DomEvent.preventDefault(e.originalEvent);
       terrain.remove(r.i);
     });
-    for (const end of ["start", "end"]) {
-      const p = end === "start" ? pts[0] : pts[pts.length - 1];
-      const mk = L.marker(p, {
-        draggable: true,
-        icon: L.divIcon({ className: "roadside-end", html: `<span style="border-color:${kind.casing};background:${kind.color}"></span>`, iconSize: [12, 12] }),
-        title: t("terrain.run.end.title", { kind: kind.name.toLowerCase() }),
-      }).addTo(terrain.layer);
-      mk.on("drag", () => {
-        const { i } = terrain.at(mk.getLatLng());
-        const m = v.line.m[i];
-        const [a, b] = end === "start" ? [m, r.to_m] : [r.from_m, m];
-        pl.setLatLngs(terrain.offsetLine(r.kind, r.side, Math.min(a, b), Math.max(a, b), r.offset_m));
-      });
-      mk.on("dragend", () => {
-        const { i } = terrain.at(mk.getLatLng());
-        terrain.change((runs) => {
-          runs[r.i][end] = terrain.pointAt(i);
-        }, t("terrain.run.moved", { kind: kind.name }));
-      });
+    if (r.line) {
+      // free/mixed/closed polyline: show vertex & midpoint handles when selected
+      if (terrain.hl === r.i) {
+        const minPts = isClosed ? 3 : 2;
+        pts.forEach((p, k) => {
+          const mk = L.marker(p, {
+            draggable: true,
+            zIndexOffset: 900,
+            icon: L.divIcon({ className: "rally-turn", html: "<span></span>", iconSize: [14, 14] }),
+            title: t("terrain.run.vertexTip"),
+          }).addTo(terrain.layer);
+          mk.on("dragend", () => {
+            const q = mk.getLatLng();
+            const snap = terrain.snapVertex(q, r.i);
+            const lonlat = snap ? [+snap.ll[1].toFixed(7), +snap.ll[0].toFixed(7)] : [+q.lng.toFixed(7), +q.lat.toFixed(7)];
+            terrain.change((runs) => {
+              const ln = runs[r.i].line.map((pt) => [...pt]);
+              ln[k] = lonlat;
+              runs[r.i].line = ln;
+              runs[r.i].start = ln[0];
+              runs[r.i].end = ln[ln.length - 1];
+            }, t("terrain.run.moved", { kind: kind.name }));
+          });
+          mk.on("contextmenu", (e) => {
+            L.DomEvent.preventDefault(e.originalEvent);
+            if (r.line.length <= minPts) return;
+            terrain.change((runs) => {
+              const ln = runs[r.i].line.filter((_, j) => j !== k);
+              runs[r.i].line = ln;
+              runs[r.i].start = ln[0];
+              runs[r.i].end = ln[ln.length - 1];
+            }, t("terrain.run.moved", { kind: kind.name }));
+          });
+          if (k + 1 < pts.length || isClosed) {
+            const next = pts[(k + 1) % pts.length];
+            const mid = L.marker([(p[0] + next[0]) / 2, (p[1] + next[1]) / 2], {
+              draggable: true,
+              zIndexOffset: 880,
+              icon: L.divIcon({ className: "rally-turn faint", html: "<span></span>", iconSize: [14, 14] }),
+              title: t("terrain.run.midTip"),
+            }).addTo(terrain.layer);
+            mid.on("dragend", () => {
+              const q = mid.getLatLng();
+              const lonlat = [+q.lng.toFixed(7), +q.lat.toFixed(7)];
+              terrain.change((runs) => {
+                const ln = runs[r.i].line.map((pt) => [...pt]);
+                ln.splice(k + 1, 0, lonlat);
+                runs[r.i].line = ln;
+                runs[r.i].start = ln[0];
+                runs[r.i].end = ln[ln.length - 1];
+              }, t("terrain.run.moved", { kind: kind.name }));
+            });
+          }
+        });
+      }
+    } else {
+      for (const end of ["start", "end"]) {
+        const p = end === "start" ? pts[0] : pts[pts.length - 1];
+        const mk = L.marker(p, {
+          draggable: true,
+          icon: L.divIcon({ className: "roadside-end", html: `<span style="border-color:${kind.casing};background:${kind.color}"></span>`, iconSize: [12, 12] }),
+          title: t("terrain.run.end.title", { kind: kind.name.toLowerCase() }),
+        }).addTo(terrain.layer);
+        mk.on("drag", () => {
+          const { i } = terrain.at(mk.getLatLng());
+          const m = v.line.m[i];
+          const [a, b] = end === "start" ? [m, r.to_m] : [r.from_m, m];
+          pl.setLatLngs(terrain.offsetLine(r.kind, r.side, Math.min(a, b), Math.max(a, b), r.offset_m));
+        });
+        mk.on("dragend", () => {
+          const { i } = terrain.at(mk.getLatLng());
+          terrain.change((runs) => {
+            runs[r.i][end] = terrain.pointAt(i);
+          }, t("terrain.run.moved", { kind: kind.name }));
+        });
+      }
     }
   }
   rally.draw();
@@ -1095,6 +1297,8 @@ terrain.runs = () =>
     side: r.side,
     start: r.start,
     end: r.end,
+    ...(r.line ? { line: r.line } : {}), // mixed/free/closed polyline ([lon, lat], ...)
+    ...(r.closed ? { closed: true } : {}),
     ...(r.depth_m != null ? { depth_m: r.depth_m } : {}), // a ditch's own depth and lining
     ...(r.finish ? { finish: r.finish } : {}),
     ...(r.offset_m != null ? { offset_m: r.offset_m } : {}), // a fence's or crowd barrier's own distance from the road
@@ -1102,6 +1306,7 @@ terrain.runs = () =>
     ...(r.poles ? { poles: r.poles } : {}), // a barbed wire's
     ...(r.profile ? { profile: r.profile } : {}), // a sidewalk's T2/A2 curb profile
     ...(r.gutter != null ? { gutter: r.gutter } : {}), // a sidewalk's optional CS2 gutter
+    ...(r.fill ? { fill: r.fill } : {}), // a closed sidewalk island's fill material
   }));
 terrain.save = async function (runs, what, before = terrain.view && terrain.view.runs ? terrain.runs() : null) {
   const o = state.stage;
@@ -1125,7 +1330,7 @@ terrain.change = function (fn, what) {
 };
 terrain.remove = function (i) {
   const r = terrain.view.runs[i];
-  if (!confirm(t("terrain.run.remove.confirm", { kind: ROADSIDE[r.kind].name.toLowerCase(), side: terrain.sideName(r.side), m: Math.round(r.to_m - r.from_m) }))) return;
+  if (!confirm(t("terrain.run.remove.confirm", { kind: ROADSIDE[r.kind].name.toLowerCase(), side: r.closed ? t("terrain.run.closed") : terrain.sideName(r.side), m: Math.round(terrain.runLengthM(r)) }))) return;
   terrain.picked = terrain.hl = null; // the indices after it move
   terrain.change((runs) => runs.splice(i, 1), t("terrain.run.removed", { kind: ROADSIDE[r.kind].name }));
 };
@@ -1187,8 +1392,29 @@ terrain.clear = function (kind) {
   terrain.change((runs) => runs.splice(0, runs.length, ...runs.filter((r) => r.kind !== kind)), t("terrain.clear.done", { kinds: ROADSIDE[kind].plural }));
 };
 
-// adding: the kind's button, then two clicks along the road (the first one's side of the road is the run's side)
-// like: rally.js's {turn, model, color} for the one to put (one more like the one picked)
+// adding: ditch uses classic 2-click road-edge mode; all other roadside tools support multi-point drawing with
+// road-edge magnet (toggleable mid-line with M or button), near-vertex snapping, and loop closing (e.g. sidewalk islands)
+terrain.clearAddPreview = function (a) {
+  if (!a) return;
+  for (const m of [a.marker, a.rubber, a.polyPreview, a.snapRing, ...(a.nodeMarkers || [])]) if (m) terrain.layer.removeLayer(m);
+  Object.assign(a, { first: null, marker: null, rubber: null, polyPreview: null, snapRing: null, nodes: [], nodeMarkers: [], usedFree: false });
+};
+terrain.toggleMagnet = function () {
+  terrain.magnet = !terrain.magnet;
+  if (terrain.gap.tool) terrain.gap.render();
+  const a = terrain.adding;
+  if (a && a.kind !== "ditch") {
+    if (a.snapRing) {
+      terrain.layer.removeLayer(a.snapRing);
+      a.snapRing = null;
+    }
+    setStatus(
+      a.nodes.length
+        ? t("terrain.add.multiNext", { kind: ROADSIDE[a.kind].name, count: a.nodes.length })
+        : t("terrain.add.multi", { kind: ROADSIDE[a.kind].name })
+    );
+  }
+};
 terrain.startAdd = function (kind, like) {
   if (rally.has(kind)) return rally.startAdd(kind, like);
   if (planting.has(kind)) return planting.startAdd(kind);
@@ -1197,50 +1423,212 @@ terrain.startAdd = function (kind, like) {
   if (terrain.adding && terrain.adding.kind === kind) return terrain.cancelAdd();
   terrain.cancelAdd(true);
   terrain.gap.close();
-  terrain.adding = { kind, first: null, marker: null };
-  if (terrain.gap.of(terrain.adding)) terrain.gap.openTool(kind); // how far from the road, before it is drawn
+  terrain.adding = { kind, first: null, marker: null, rubber: null, polyPreview: null, snapRing: null, nodes: [], nodeMarkers: [], usedFree: false };
+  if (terrain.gap.of(terrain.adding)) terrain.gap.openTool(kind); // magnet toggle & options before drawing
   terrain.addButtons().forEach((b) => b.classList.toggle("active", b.dataset.add === kind));
   map.getContainer().style.cursor = "crosshair";
   map.on("click", terrain.addClick);
   map.on("mousemove", terrain.addMove);
-  setStatus(t("terrain.add.status", { kind: ROADSIDE[kind].name }));
+  setStatus(t(kind === "ditch" ? "terrain.add.status" : "terrain.add.multi", { kind: ROADSIDE[kind].name }));
 };
 terrain.addClick = function (e) {
   const a = terrain.adding;
   if (!a) return;
-  const p = terrain.at(e.latlng);
-  if (!a.first) {
-    a.first = p;
-    const at = terrain.offsetLine(a.kind, p.side, terrain.view.line.m[p.i], terrain.view.line.m[p.i], terrain.gap.last[a.kind])[0]; // on its side
-    a.marker = L.circleMarker(at, { radius: 6, color: ROADSIDE[a.kind].casing, fillColor: ROADSIDE[a.kind].color, fillOpacity: 1, interactive: false }).addTo(terrain.layer);
-    setStatus(t("terrain.add.second", { kind: ROADSIDE[a.kind].name, side: terrain.sideName(p.side) }));
+  // ditch stays classic 2-click along the road edge
+  if (a.kind === "ditch") {
+    const p = terrain.at(e.latlng);
+    if (!a.first) {
+      a.first = p;
+      const at = terrain.offsetPoint(a.kind, p.side, p.i);
+      a.marker = L.circleMarker(at, { radius: 6, color: ROADSIDE[a.kind].casing, fillColor: ROADSIDE[a.kind].color, fillOpacity: 1, interactive: false }).addTo(terrain.layer);
+      setStatus(t("terrain.add.second", { kind: ROADSIDE[a.kind].name, side: terrain.sideName(p.side) }));
+      return;
+    }
+    const [i0, i1] = [a.first.i, p.i].sort((x, y) => x - y);
+    if (i0 === i1) return;
+    const run = { kind: a.kind, side: a.first.side, start: terrain.pointAt(i0), end: terrain.pointAt(i1) };
+    terrain.clearAddPreview(a);
+    terrain.change((runs) => runs.push(run), t("terrain.add.added", { kind: ROADSIDE[run.kind].name, side: terrain.sideName(run.side) }));
     return;
   }
-  const [i0, i1] = [a.first.i, p.i].sort((x, y) => x - y);
-  if (i0 === i1) return;
-  const run = { kind: a.kind, side: a.first.side, start: terrain.pointAt(i0), end: terrain.pointAt(i1) };
-  if (terrain.gap.last[a.kind] != null) run.offset_m = terrain.gap.last[a.kind]; // as the last one was set
+  // multi-point road-magnet + vertex-snap + free/closed mode
+  const snap = terrain.snapVertex(e.latlng);
+  if (snap && snap.closeLoop) return terrain.finishAdd(true);
+  if (a.nodes.length >= 2) {
+    const lastPt = map.latLngToContainerPoint(a.nodes[a.nodes.length - 1].ll);
+    if (lastPt.distanceTo(map.latLngToContainerPoint(e.latlng)) <= 10) return terrain.finishAdd(false);
+  }
+  const off = terrain.gap.last[a.kind];
+  let node;
+  if (snap && snap.existing) {
+    a.usedFree = true;
+    node = { ll: snap.ll, road: null, followRoad: false };
+  } else if (terrain.magnet) {
+    const p = terrain.at(e.latlng);
+    const ll = terrain.offsetPoint(a.kind, p.side, p.i, off);
+    node = { ll, road: { i: p.i, side: p.side }, followRoad: true };
+  } else {
+    a.usedFree = true;
+    node = { ll: [e.latlng.lat, e.latlng.lng], road: null, followRoad: false };
+  }
+  if (a.nodes.length && map.distance(a.nodes[a.nodes.length - 1].ll, node.ll) < 0.15) return;
+  a.nodes.push(node);
+  const isFirst = a.nodes.length === 1;
+  const dot = L.circleMarker(node.ll, {
+    radius: isFirst ? 6 : 4.5,
+    color: isFirst ? "#ffd400" : ROADSIDE[a.kind].casing,
+    weight: isFirst ? 2.5 : 1.5,
+    fillColor: ROADSIDE[a.kind].color,
+    fillOpacity: 1,
+    interactive: false,
+  }).addTo(terrain.layer);
+  a.nodeMarkers.push(dot);
+  if (terrain.gap.tool) terrain.gap.render(); // enables Finish button once >= 2 pts
+  setStatus(t("terrain.add.multiNext", { kind: ROADSIDE[a.kind].name, count: a.nodes.length }));
+};
+terrain.popAddNode = function () {
+  const a = terrain.adding;
+  if (!a || a.kind === "ditch" || !a.nodes.length) return;
+  a.nodes.pop();
+  const mk = a.nodeMarkers.pop();
+  if (mk) terrain.layer.removeLayer(mk);
+  if (!a.nodes.length) {
+    if (a.rubber) {
+      terrain.layer.removeLayer(a.rubber);
+      a.rubber = null;
+    }
+    if (a.polyPreview) {
+      terrain.layer.removeLayer(a.polyPreview);
+      a.polyPreview = null;
+    }
+  } else {
+    const pts = terrain.expandNodes(a.kind, a.nodes, terrain.gap.last[a.kind]);
+    if (a.rubber) a.rubber.setLatLngs(pts);
+  }
+  if (terrain.gap.tool) terrain.gap.render();
+  setStatus(
+    a.nodes.length
+      ? t("terrain.add.multiNext", { kind: ROADSIDE[a.kind].name, count: a.nodes.length })
+      : t("terrain.add.multi", { kind: ROADSIDE[a.kind].name })
+  );
+};
+terrain.finishAdd = function (closed = false) {
+  const a = terrain.adding;
+  if (!a || a.kind === "ditch") return;
+  const need = closed ? 3 : 2;
+  if (a.nodes.length < need) return;
+  const off = terrain.gap.last[a.kind];
+  const n0 = a.nodes[0], n1 = a.nodes[1];
+  const isClassicRoad =
+    !closed &&
+    !a.usedFree &&
+    a.nodes.length === 2 &&
+    n0.road &&
+    n1.road &&
+    n0.road.side === n1.road.side &&
+    n1.followRoad &&
+    n0.road.i !== n1.road.i;
+  let run, msg;
+  if (isClassicRoad) {
+    const [i0, i1] = [n0.road.i, n1.road.i].sort((x, y) => x - y);
+    run = { kind: a.kind, side: n0.road.side, start: terrain.pointAt(i0), end: terrain.pointAt(i1) };
+    msg = t("terrain.add.added", { kind: ROADSIDE[run.kind].name, side: terrain.sideName(run.side) });
+  } else {
+    const pts = terrain.expandNodes(a.kind, a.nodes, off);
+    if (pts.length < need) return;
+    const roadNode = a.nodes.find((n) => n.road);
+    const side = roadNode ? roadNode.road.side : terrain.at(L.latLng(pts[0])).side;
+    const line = pts.map(([lat, lon]) => [+lon.toFixed(7), +lat.toFixed(7)]);
+    run = { kind: a.kind, side, start: line[0], end: line[line.length - 1], line };
+    if (closed) run.closed = true;
+    const lenM = Math.round(terrain.runLengthM(run));
+    msg = closed
+      ? t("terrain.add.closedAdded", { kind: ROADSIDE[run.kind].name, m: lenM })
+      : t("terrain.add.added", { kind: ROADSIDE[run.kind].name, side: terrain.sideName(run.side) });
+  }
+  if (terrain.gap.hasOffset(a.kind) && off != null) run.offset_m = off;
   if (a.kind === "tape_line" && terrain.gap.color) run.color = terrain.gap.color;
   if (a.kind === "barbed_wire" && terrain.gap.poles) run.poles = terrain.gap.poles;
   if (a.kind === "sidewalk") {
     if (terrain.gap.swProfile && terrain.gap.swProfile !== "t2") run.profile = terrain.gap.swProfile;
     if (terrain.gap.swGutter) run.gutter = true;
+    if (closed && terrain.gap.swFill && terrain.gap.swFill !== "asphalt") run.fill = terrain.gap.swFill;
   }
-  // the kind stays picked: the next two clicks add another, Esc ends
-  for (const m of [a.marker, a.rubber]) if (m) terrain.layer.removeLayer(m);
-  Object.assign(a, { first: null, marker: null, rubber: null });
-  terrain.change((runs) => runs.push(run), t("terrain.add.added", { kind: ROADSIDE[run.kind].name, side: terrain.sideName(run.side) }));
+  terrain.clearAddPreview(a);
+  if (terrain.gap.tool) terrain.gap.render();
+  terrain.change((runs) => runs.push(run), msg);
 };
-// after the first click: the run as it would go, dashed, on the side clicked, from there to the mouse
+// live preview while drawing: snap ring + dashed polyline (road-following when magnet ON) or closed polygon preview
 terrain.addMove = function (e) {
   const a = terrain.adding;
-  if (!a || !a.first) return;
-  const L_ = terrain.view.line;
-  const p = terrain.at(e.latlng);
-  const [i0, i1] = [a.first.i, p.i].sort((x, y) => x - y);
-  const pts = i0 === i1 ? [] : terrain.offsetLine(a.kind, a.first.side, L_.m[i0], L_.m[i1], terrain.gap.last[a.kind]);
-  if (!a.rubber)
-    a.rubber = L.polyline(pts, { color: terrain.colour({ kind: a.kind, color: terrain.gap.color }), weight: 4, opacity: 0.95, dashArray: "6 6", interactive: false }).addTo(terrain.layer);
+  if (!a) return;
+  if (a.kind === "ditch") {
+    if (!a.first) return;
+    const L_ = terrain.view.line;
+    const p = terrain.at(e.latlng);
+    const [i0, i1] = [a.first.i, p.i].sort((x, y) => x - y);
+    const pts = i0 === i1 ? [] : terrain.offsetLine(a.kind, a.first.side, L_.m[i0], L_.m[i1]);
+    if (!a.rubber)
+      a.rubber = L.polyline(pts, { color: terrain.colour({ kind: a.kind }), weight: 4, opacity: 0.95, dashArray: "6 6", interactive: false }).addTo(terrain.layer);
+    else a.rubber.setLatLngs(pts);
+    return;
+  }
+  const off = terrain.gap.last[a.kind];
+  const snap = terrain.snapVertex(e.latlng);
+  let hoverNode;
+  let ring = null;
+  if (snap) {
+    hoverNode = { ll: snap.ll, road: null, followRoad: false };
+    ring = {
+      ll: snap.ll,
+      radius: snap.closeLoop ? 10 : 8,
+      color: snap.closeLoop ? "#ffd400" : "#00e5ff",
+      weight: snap.closeLoop ? 3 : 2.5,
+      fillOpacity: snap.closeLoop ? 0.25 : 0.15,
+    };
+  } else if (terrain.magnet) {
+    const p = terrain.at(e.latlng);
+    const ll = terrain.offsetPoint(a.kind, p.side, p.i, off);
+    hoverNode = { ll, road: { i: p.i, side: p.side }, followRoad: true };
+    ring = { ll, radius: 5, color: "#ffffff", weight: 2, fillOpacity: 0.4 };
+  } else {
+    hoverNode = { ll: [e.latlng.lat, e.latlng.lng], road: null, followRoad: false };
+  }
+  if (ring) {
+    if (!a.snapRing || !terrain.layer.hasLayer(a.snapRing))
+      a.snapRing = L.circleMarker(ring.ll, { ...ring, fillColor: ring.color, interactive: false }).addTo(terrain.layer);
+    else {
+      a.snapRing.setLatLng(ring.ll);
+      a.snapRing.setStyle({ radius: ring.radius, color: ring.color, fillColor: ring.color, weight: ring.weight, fillOpacity: ring.fillOpacity });
+    }
+  } else if (a.snapRing) {
+    terrain.layer.removeLayer(a.snapRing);
+    a.snapRing = null;
+  }
+  if (!a.nodes.length) return;
+  const col = terrain.colour({ kind: a.kind, color: terrain.gap.color });
+  if (snap && snap.closeLoop) {
+    const basePts = terrain.expandNodes(a.kind, a.nodes, off);
+    const fillCol = a.kind === "sidewalk" ? SIDEWALK_FILL_COLOR[terrain.gap.swFill || "asphalt"] || col : col;
+    if (a.rubber) {
+      terrain.layer.removeLayer(a.rubber);
+      a.rubber = null;
+    }
+    if (!a.polyPreview || !terrain.layer.hasLayer(a.polyPreview)) {
+      a.polyPreview = L.polygon(basePts, { color: "#ffd400", weight: 4, dashArray: "6 5", fillColor: fillCol, fillOpacity: 0.35, interactive: false }).addTo(terrain.layer);
+    } else {
+      a.polyPreview.setLatLngs(basePts);
+      a.polyPreview.setStyle({ fillColor: fillCol });
+    }
+    return;
+  }
+  if (a.polyPreview) {
+    terrain.layer.removeLayer(a.polyPreview);
+    a.polyPreview = null;
+  }
+  const pts = terrain.expandNodes(a.kind, [...a.nodes, hoverNode], off);
+  if (!a.rubber || !terrain.layer.hasLayer(a.rubber))
+    a.rubber = L.polyline(pts, { color: col, weight: 4, opacity: 0.95, dashArray: "6 6", interactive: false }).addTo(terrain.layer);
   else a.rubber.setLatLngs(pts);
 };
 terrain.cancelAdd = function (quiet = false) {
@@ -1252,15 +1640,15 @@ terrain.cancelAdd = function (quiet = false) {
   planting.cancelAdd(quiet);
   const a = terrain.adding;
   if (!a) return;
-  if (a.marker) terrain.layer.removeLayer(a.marker);
-  if (a.rubber) terrain.layer.removeLayer(a.rubber);
+  const hadDraft = !!(a.first || (a.nodes && a.nodes.length));
+  terrain.clearAddPreview(a);
   terrain.adding = null;
   if (terrain.gap.tool) terrain.gap.hide();
   map.off("click", terrain.addClick);
   map.off("mousemove", terrain.addMove);
   map.getContainer().style.cursor = "";
   terrain.addButtons().forEach((b) => b.classList.remove("active"));
-  if (!quiet) setStatus(t(a.first ? "terrain.add.cancelled" : "terrain.add.done", { kind: ROADSIDE[a.kind].name }));
+  if (!quiet) setStatus(t(hadDraft ? "terrain.add.cancelled" : "terrain.add.done", { kind: ROADSIDE[a.kind].name }));
 };
 
 // --- the panel's controls: the kinds, painted lines and advanced settings into the Terrain draft (set_look) ---
@@ -1333,8 +1721,10 @@ terrain.dash = (r) => (r.kind === "tape_line" && !r.color ? { dashArray: "7 7", 
 terrain.ditchText = function (r) {
   if (r.kind === "sidewalk") {
     const p = (r.profile || "t2").toUpperCase();
-    return ` · ${p}${r.gutter ? " · CS2" : ""}`;
+    const isl = r.closed ? ` · ${t("terrain.run.island")} (${t(`terrain.sidewalk.fill.${r.fill || "asphalt"}`)})` : "";
+    return ` · ${p}${r.gutter ? " · CS2" : ""}${isl}`;
   }
+  if (r.closed) return ` · ${t("terrain.run.closed")}`;
   if (r.kind !== "ditch") return "";
   const f = DITCH_FINISH[terrain.finishOf(r)];
   return ` · ${f ? f.name.toLowerCase() : terrain.finishOf(r)} · ${r.depth_m != null ? `${Math.round(r.depth_m * 100)} cm` : t("terrain.ditch.byTerrain")}`;
@@ -1416,12 +1806,14 @@ terrain.gap = {
   poles: "", // a barbed wire's, as last chosen ("": branches)
   swProfile: "t2", // a sidewalk's NF P 98-302 profile ("t2" or "a2")
   swGutter: false, // a sidewalk's optional CS2 concrete gutter
+  swFill: "asphalt", // a closed sidewalk island's fill ("asphalt", "concrete", "grass")
   i: null, // the run the card is of
   tool: null, // the kind being added, while the card is the tool's
   dragging: false, // its slider held: not moved from here
   next: null, // the distance to save once the one being saved is in: the slider's keys are faster than that
   saving: false,
-  of: (r) => ["sidewalk", "wire_fence", "wooden_fence", "barbed_net", "hedge", "crowd_barrier_line", "tape_line", "barbed_wire", "safety_net"].includes(r.kind), // export/roadside.py LINE_KINDS + sidewalk
+  hasOffset: (kind) => OFFSET_KINDS.includes(kind), // export/roadside.py LINE_KINDS
+  of: (r) => r.kind !== "ditch", // all non-ditch roadside tools get the magnet / edit card
   reach: (kind) => (kind === "tape_line" ? { min: 0, max: 3 } : { min: 0.5, max: 10 }), // m, core/stage.py RoadsideRun
   openTool(kind) {
     rally.closeCard();
@@ -1452,22 +1844,27 @@ terrain.gap = {
   check() {
     if (this.i === null) return;
     const r = terrain.view && (terrain.view.runs || [])[this.i];
-    if (!r || !this.of(r) || terrain.hl !== this.i || this.stage !== state.stage || !terrain.here(r.kind) || !boxOn("props")) return this.hide();
+    if (!r || !this.of(r) || terrain.hl !== this.i || this.stage !== state.stage || !terrain.here(r.kind) || (PART_KINDS.props.includes(r.kind) && !boxOn("props"))) return this.hide();
     if (!this.dragging && !this.saving) this.fill(r);
   },
   fill(r) {
     const { range, value, where, all } = this.parts;
-    range.value = r.offset_m ?? terrain.view.offsets[r.kind];
-    value.textContent = this.says(range.value);
+    if (this.hasOffset(r.kind)) {
+      range.value = r.offset_m ?? terrain.view.offsets[r.kind];
+      value.textContent = this.says(range.value);
+    }
     if (this.tool) {
       where.textContent = t("terrain.gap.next");
       all.hidden = true;
       return;
     }
-    where.textContent = `${terrain.sideName(r.side)} · ${km(r.from_m / 1000)} · ${Math.round(r.to_m - r.from_m)} m`;
-    const n = terrain.view.runs.filter((x) => x.kind === r.kind).length;
+    const lenM = Math.round(terrain.runLengthM(r));
+    where.textContent = r.closed
+      ? `${t(r.kind === "sidewalk" ? "terrain.run.island" : "terrain.run.closed")} · ${lenM} m`
+      : `${terrain.sideName(r.side)} · ${km(r.from_m / 1000)} · ${lenM} m`;
+    const n = terrain.view.runs.filter((x) => x.kind === r.kind && !x.line).length;
     all.textContent = t("terrain.gap.all", { count: n });
-    all.hidden = n < 2 || r.kind === "sidewalk";
+    all.hidden = n < 2 || !this.hasOffset(r.kind) || !!r.line;
   },
   says: (m) => t("terrain.gap.m", { m: (+m).toFixed(1) }),
   async set(all) {
@@ -1485,7 +1882,7 @@ terrain.gap = {
       const did = t(all ? "terrain.gap.setAll" : "terrain.gap.set", { kind: ROADSIDE[kind].name, kinds: ROADSIDE[kind].plural, m: m.toFixed(1) });
       const change = (runs) =>
         runs.forEach((x, k) => {
-          if (k !== i && !(all && x.kind === kind)) return;
+          if (k !== i && !(all && x.kind === kind && !x.line)) return;
           x.offset_m = m;
           if (all && kind === "tape_line") x.color = runs[i].color;
           if (all && kind === "barbed_wire") x.poles = runs[i].poles;
@@ -1510,29 +1907,46 @@ terrain.gap = {
     if (!this.tool) await terrain.change((runs) => (runs[i].poles = poles || undefined), t("terrain.poles.did", { name: ROADSIDE.barbed_wire.name, poles: t(`terrain.poles.${poles || "branch"}`).toLowerCase() }));
     if (this.tool || (this.i === i && i !== null && stage === state.stage)) this.render();
   },
-  // a sidewalk's curb profile (T2 / A2) and optional CS2 gutter
-  async setSidewalk(profile, gutter) {
+  // a sidewalk's curb profile (T2 / A2), optional CS2 gutter, and closed-island fill (asphalt / concrete / grass)
+  async setSidewalk(profile, gutter, fill = this.swFill) {
     this.swProfile = profile;
     this.swGutter = !!gutter;
+    this.swFill = fill || "asphalt";
     const { i, stage } = this;
     if (!this.tool) {
       await terrain.change((runs) => {
         runs[i].profile = profile === "t2" ? undefined : profile;
         runs[i].gutter = gutter ? true : undefined;
+        if (runs[i].closed) runs[i].fill = this.swFill === "asphalt" ? undefined : this.swFill;
       }, `${ROADSIDE.sidewalk.name}: ${profile.toUpperCase()}${gutter ? " + CS2" : ""}`);
     }
     if (this.tool || (this.i === i && i !== null && stage === state.stage)) this.render();
   },
+  // flip which side an open free/mixed polyline faces
+  async flipSide() {
+    const { i, stage } = this;
+    if (this.tool || i === null) return;
+    const r = terrain.view.runs[i];
+    const nextSide = r.side === "left" ? "right" : "left";
+    await terrain.change((runs) => (runs[i].side = nextSide), t("terrain.run.flipped", { kind: ROADSIDE[r.kind].name, side: terrain.sideName(nextSide) }));
+    if (this.i === i && stage === state.stage) this.render();
+  },
   render() {
     const r = this.tool
-      ? { kind: this.tool, offset_m: this.last[this.tool], color: this.color, poles: this.poles, profile: this.swProfile, gutter: this.swGutter }
+      ? { kind: this.tool, offset_m: this.last[this.tool], color: this.color, poles: this.poles, profile: this.swProfile, gutter: this.swGutter, fill: this.swFill }
       : terrain.view.runs[this.i];
     const kind = ROADSIDE[r.kind];
     const isSw = r.kind === "sidewalk";
+    const showOffset = this.hasOffset(r.kind) && !r.line;
     const range = el("input", { type: "range", ...this.reach(r.kind), step: 0.1 });
     const value = el("span");
     const where = el("div", { className: "muted" });
     const all = el("button", { title: t("terrain.gap.all.title", { kinds: kind.plural.toLowerCase() }) });
+    const flip = el("button", {
+      textContent: t("terrain.run.flipSide"),
+      title: t("terrain.run.flipSide.title"),
+      hidden: !!this.tool || !r.line || !!r.closed,
+    });
     const del = el("button", { textContent: t("props.card.remove"), hidden: !!this.tool });
     const close = el("button", { className: "close", textContent: "×", title: t("props.card.close") });
     this.parts = { range, value, where, all };
@@ -1547,12 +1961,30 @@ terrain.gap = {
       this.set(false);
     };
     all.onclick = () => this.set(true);
+    flip.onclick = () => this.flipSide();
     del.onclick = () => {
       const idx = this.i;
       this.hide();
       if (idx !== null) terrain.remove(idx);
     };
     close.onclick = () => this.close();
+    // Road magnet toggle + finish button while drawing any non-ditch tool
+    const magnetRow = el("div", { className: "row tight", hidden: !this.tool || this.tool === "ditch" });
+    const magnetHint = el("div", { className: "muted small magnet-hint", hidden: !this.tool || this.tool === "ditch", textContent: t("terrain.add.closeHint") });
+    if (this.tool && this.tool !== "ditch") {
+      const magBtn = el("button", {
+        textContent: t(terrain.magnet ? "terrain.magnet.on" : "terrain.magnet.off"),
+        title: t("terrain.magnet.title"),
+        className: terrain.magnet ? "on" : "",
+      });
+      magBtn.onclick = () => terrain.toggleMagnet();
+      const finBtn = el("button", {
+        textContent: t("terrain.add.finish"),
+        disabled: !(terrain.adding && terrain.adding.nodes && terrain.adding.nodes.length >= 2),
+      });
+      finBtn.onclick = () => terrain.finishAdd(false);
+      magnetRow.append(magBtn, finBtn);
+    }
     const colours = el("div", { className: "row tight", hidden: r.kind !== "tape_line" }, t("props.card.color"), " ");
     if (r.kind === "tape_line")
       for (const c of Object.keys(TAPE_COLORS)) {
@@ -1569,27 +2001,40 @@ terrain.gap = {
       }
     const swProf = el("div", { className: "row tight", hidden: !isSw }, t("terrain.sidewalk.profile"), " ");
     const swGutRow = el("label", { className: "row tight", hidden: !isSw });
+    const showSwFill = isSw && (!!this.tool || !!r.closed);
+    const swFillRow = el("div", { className: "row tight", hidden: !showSwFill }, t("terrain.sidewalk.fill"), " ");
     if (isSw) {
       const curP = r.profile || "t2";
       const curG = !!r.gutter;
+      const curF = r.fill || "asphalt";
       for (const p of ["t2", "a2"]) {
         const b = el("button", { textContent: t(`terrain.sidewalk.${p}`), disabled: p === curP });
-        b.onclick = () => this.setSidewalk(p, curG);
+        b.onclick = () => this.setSidewalk(p, curG, curF);
         swProf.append(b);
       }
       const cb = el("input", { type: "checkbox", checked: curG });
-      cb.onchange = () => this.setSidewalk(curP, cb.checked);
+      cb.onchange = () => this.setSidewalk(curP, cb.checked, curF);
       swGutRow.append(cb, " ", t("terrain.sidewalk.gutter"));
+      if (showSwFill) {
+        for (const f of ["asphalt", "concrete", "grass"]) {
+          const b = el("button", { textContent: t(`terrain.sidewalk.fill.${f}`), disabled: f === curF });
+          b.onclick = () => this.setSidewalk(curP, curG, f);
+          swFillRow.append(b);
+        }
+      }
     }
     this.box.replaceChildren(
       el("div", { className: "rally-card-head" }, el("i", { style: `background:${terrain.colour(r)}` }), el("b", { textContent: kind.name }), close),
       where,
-      el("div", { className: "row tight gap-row", hidden: isSw, title: t("terrain.gap.title") }, el("span", { textContent: t("terrain.gap") }), " ", range, " ", value),
+      magnetRow,
+      magnetHint,
+      el("div", { className: "row tight gap-row", hidden: !showOffset, title: t("terrain.gap.title") }, el("span", { textContent: t("terrain.gap") }), " ", range, " ", value),
       swProf,
       swGutRow,
+      swFillRow,
       colours,
       stakes,
-      el("div", { className: "row tight" }, all, del)
+      el("div", { className: "row tight" }, all, flip, del)
     );
     this.box.hidden = false;
     this.fill(r);
@@ -1609,8 +2054,26 @@ const GapCard = L.Control.extend({
 new GapCard().addTo(map);
 map.on("click", () => !terrain.adding && terrain.gap.close()); // beside everything
 addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || terrain.gap.i === null || terrain.adding || rally.adding || planting.adding) return;
   const field = e.target.closest && e.target.closest("input, textarea, select");
+  if (terrain.adding && terrain.adding.kind !== "ditch" && !e.ctrlKey && !e.altKey && !e.metaKey && !field) {
+    const k = e.key.toLowerCase();
+    if (k === "m" && !e.repeat) {
+      e.preventDefault();
+      terrain.toggleMagnet();
+      return;
+    }
+    if (k === "enter" && terrain.adding.nodes && terrain.adding.nodes.length >= 2) {
+      e.preventDefault();
+      terrain.finishAdd(false);
+      return;
+    }
+    if (k === "backspace" && terrain.adding.nodes && terrain.adding.nodes.length > 0) {
+      e.preventDefault();
+      terrain.popAddNode();
+      return;
+    }
+  }
+  if (e.key !== "Escape" || terrain.gap.i === null || terrain.adding || rally.adding || planting.adding) return;
   if (!field || terrain.gap.box.contains(field)) terrain.gap.close();
 });
 
@@ -1628,6 +2091,7 @@ terrain.loadScenery = async function (o) {
   if (terrain.edits) terrain.edits.load(o);
   if (terrain.sculpt3d) terrain.sculpt3d.load(o);
   if (terrain.roadLines) terrain.roadLines.load(o);
+  if (terrain.roadFeel) terrain.roadFeel.load(o);
   terrain.sceneryFor = o;
   terrain.scenery = null;
   terrain.sceneryView = null;
@@ -1985,6 +2449,7 @@ onLanguage(() => {
   if (terrain.edits) terrain.edits.render();
   if (terrain.sculpt3d) terrain.sculpt3d.render();
   if (terrain.roadLines) terrain.roadLines.render();
+  if (terrain.roadFeel) terrain.roadFeel.render();
   if (terrain.gap.i !== null || terrain.gap.tool) terrain.gap.render();
 });
 
@@ -2801,4 +3266,79 @@ if ($("rl-edit-toggle")) {
     terrain.roadLines.save(next);
   };
   $("rl-reset").onclick = () => terrain.roadLines.save(null, t("terrain.roadLines.resetDone"));
+}
+
+// --- physical road micro-relief & FFB ([road_feel]) ---
+terrain.roadFeel = {
+  data: null,
+  clear() {
+    this.data = null;
+    this.render();
+  },
+  async load(o) {
+    this.data = null;
+    this.render();
+    try {
+      const d = await api("road_feel", o.label);
+      if (state.stage !== o) return;
+      this.data = d;
+      this.render();
+    } catch (_) {
+      /* stage without file yet */
+    }
+  },
+  async save(change, what) {
+    const o = state.stage;
+    if (!o) return;
+    try {
+      const d = await api("set_road_feel", o.label, change);
+      if (d.file) terrain.markUnsaved(o);
+      if (state.stage !== o) return;
+      this.data = d;
+      this.render();
+      setStatus(t("terrain.status.edit", { stage: shown(o), what }));
+    } catch (e) {
+      reportError(e.message);
+      this.render();
+    }
+  },
+  render() {
+    const sel = $("rf-preset"), det = $("rf-details"), rng = $("rf-intensity"), out = $("rf-intensity-v");
+    const cL = $("rf-lidar"), cC = $("rf-crown"), cG = $("rf-grain"), cD = $("rf-defects");
+    if (!sel) return;
+    if (!this.data || !this.data.file) {
+      sel.disabled = rng.disabled = cL.disabled = cC.disabled = cG.disabled = cD.disabled = true;
+      return;
+    }
+    const c = this.data.config;
+    sel.disabled = false;
+    sel.value = c.preset || "normandy";
+    const off = sel.value === "off";
+    det.hidden = off;
+    rng.disabled = cL.disabled = cC.disabled = cG.disabled = cD.disabled = off;
+    const pct = Math.round((c.intensity ?? 1.0) * 100);
+    rng.value = String(pct);
+    out.textContent = `${pct}%`;
+    cL.checked = !!c.lidar_undulations;
+    cC.checked = !!c.crown_and_ruts;
+    cG.checked = !!c.micro_grain;
+    cD.checked = !!c.localized_defects;
+  },
+};
+if ($("rf-preset")) {
+  $("rf-preset").onchange = (e) => {
+    const v = e.target.value;
+    terrain.roadFeel.save({ preset: v }, `${t("terrain.roadFeel")}: ${t(`terrain.roadFeel.opt.${v}`, { defaultValue: v })}`);
+  };
+  $("rf-intensity").oninput = (e) => {
+    $("rf-intensity-v").textContent = `${e.target.value}%`;
+  };
+  $("rf-intensity").onchange = (e) => {
+    const pct = Number(e.target.value);
+    terrain.roadFeel.save({ intensity: +(pct / 100).toFixed(2) }, `${t("terrain.roadFeel.intensity")}: ${pct}%`);
+  };
+  $("rf-lidar").onchange = (e) => terrain.roadFeel.save({ lidar_undulations: e.target.checked }, t("terrain.roadFeel.lidar"));
+  $("rf-crown").onchange = (e) => terrain.roadFeel.save({ crown_and_ruts: e.target.checked }, t("terrain.roadFeel.crown"));
+  $("rf-grain").onchange = (e) => terrain.roadFeel.save({ micro_grain: e.target.checked }, t("terrain.roadFeel.grain"));
+  $("rf-defects").onchange = (e) => terrain.roadFeel.save({ localized_defects: e.target.checked }, t("terrain.roadFeel.defects"));
 }

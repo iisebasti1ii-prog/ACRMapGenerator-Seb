@@ -401,10 +401,53 @@ def _vehicles() -> dict[str, Piece]:
 PIECES |= _vehicles()
 
 
+def _srgb_to_linear(rgb: tuple[int, int, int]) -> list[float]:
+    out = []
+    for c in rgb:
+        s = c / 255.0
+        lin = s / 12.92 if s <= 0.04045 else ((s + 0.055) / 1.055) ** 2.4
+        out.append(round(float(lin), 6))
+    return [*out, 1.0]
+
+
+VSAV_BODY_COLORS: dict[str, list[float]] = {
+    "BodyColor(R)": _srgb_to_linear((194, 24, 30)),    # Fire-engine red RAL 3000
+    "BodyColor(G)": _srgb_to_linear((242, 242, 240)),  # Pure white (roof, texts, SDIS Calvados logo)
+    "BodyColor(B)": _srgb_to_linear((20, 68, 152)),    # SDIS blue
+    "BodyColor(C)": _srgb_to_linear((235, 224, 24)),   # Fluorescent lemon yellow (stripes, chevrons)
+    "BodyColor(M)": _srgb_to_linear((222, 24, 28)),    # High-vis red (chevrons)
+    "BodyColor(Y)": _srgb_to_linear((230, 172, 24)),   # Gold accent
+}
+
+
+def register_vsav_livery(mat_bank) -> None:
+    """Register the custom VSAV Sapeurs-Pompiers (SDIS Calvados) UDIM ID masks and BodyColor palette."""
+    if mat_bank is None:
+        return
+    veh_dir = Path(__file__).resolve().parent.parent / "assets" / "vehicles"
+    mat_bank.register_vehicle_livery(
+        "ambulance_vsav",
+        "ambulance",
+        (veh_dir / "vsav_id01.png").read_bytes(),
+        (veh_dir / "vsav_id02.png").read_bytes(),
+        VSAV_BODY_COLORS,
+    )
+
+
 def _ambulances() -> tuple[dict[str, Piece], dict[str, Piece]]:
     """The game's ambulance (BC_Ambulance) in each livery, by name(): the van, and the lights and boards on it."""
     a, vans, lights = CARS + "Ambulance/", {}, {}
     for v in MODELS["ambulance"]:
+        if v == "vsav":
+            vans["ambulance_vsav"] = Piece(
+                CARS + "VanA/SM_VanCrew", (-3.12, 2.94, 0.0, 2.7, -1.24, 1.24), "rally_red", "x", 1, ("sMetalCar", BODY),
+                True, materials=(None, None, "custom:ambulance_vsav"),
+            )  # fmt: skip
+            lights["ambulance_vsav_lights"] = Piece(
+                a + "SM_AmbulanceAccessories01", (-2.86, 3.04, 2.4, 2.71, -1.08, 1.08), "rally_blue", "x",
+                materials=(f"{a}MI_AmbulanceAccessoriesGlassFrance", f"{a}MI_VanAmbulanceAccessoriesFrance"),
+            )  # fmt: skip
+            continue
         its = v.title().replace("_", "")  # monte_carlo: MonteCarlo
         vans[f"ambulance_{v}"] = Piece(
             CARS + "VanA/SM_VanCrew", (-3.12, 2.94, 0.0, 2.7, -1.24, 1.24), "rally_white", "x", 1, ("sMetalCar", BODY),
@@ -987,6 +1030,8 @@ def build(objects: list[dict], track: Track, origin, livery: str = "spain", wint
         if kind == "ambulance":
             used.add(piece + "_lights")
             add(f"{kind}_{i}_lights", piece + "_lights", e, n, h, rot)
+            if piece == "ambulance_vsav":
+                register_vsav_livery(mat_bank)
         if kind == "junction_arrow":
             used.add("arrow_pole")
             add(f"{kind}_{i}_pole", "arrow_pole", e, n, h, rot)

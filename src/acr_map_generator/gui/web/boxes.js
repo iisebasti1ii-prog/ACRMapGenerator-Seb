@@ -244,21 +244,24 @@ boxes.draw = function () {
     const span = boxes.byDrive(n) && v && v.line ? variants.span(v.line) : null;
     for (const r of runs) {
       const kind = ROADSIDE[r.kind];
-      const pts = terrain.offsetLineOf(v, r.kind, r.side, r.from_m, r.to_m, r.offset_m);
+      const pts = terrain.runPointsOf(v, r);
+      const isClosed = !!r.closed && pts.length >= 3;
+      const drawPts = isClosed ? [...pts, pts[0]] : pts;
+      const lenM = Math.round(terrain.runLengthM(r));
       if (span && (r.to_m < span.a || r.from_m > span.b)) {
-        L.polyline(pts, { pane: "boxes", color: kind.casing, weight: 5, opacity: 0.3, interactive: false }).addTo(boxes.layer);
-        L.polyline(pts, { pane: "boxes", color: terrain.colour(r), weight: 3, opacity: 0.35, interactive: false }).addTo(boxes.layer);
+        L.polyline(drawPts, { pane: "boxes", color: kind.casing, weight: 5, opacity: 0.3, interactive: false }).addTo(boxes.layer);
+        L.polyline(drawPts, { pane: "boxes", color: terrain.colour(r), weight: 3, opacity: 0.35, interactive: false }).addTo(boxes.layer);
         continue;
       }
       const [from, to] = span ? variants.drivenPart(v.line, r.from_m, r.to_m) : [r.from_m, r.to_m];
       // what it is on hover; a click goes on to the map (bubbles), so the road under it still takes a new call
-      L.polyline(pts, { pane: "boxes", color: kind.casing, weight: 6, opacity: 0.9, bubblingMouseEvents: true })
+      L.polyline(drawPts, { pane: "boxes", color: kind.casing, weight: 6, opacity: 0.9, bubblingMouseEvents: true })
         .bindTooltip(
-          `${t("pacenotes.props.run", { name: kind.name, side: sideName(r.side), from: km(from / 1000), to: km(to / 1000), metres: Math.round(r.to_m - r.from_m) })}<br><span class="muted">${t("pacenotes.changedInProps")}</span>`,
+          `${t("pacenotes.props.run", { name: kind.name, side: sideName(r.side), from: km(from / 1000), to: km(to / 1000), metres: lenM })}<br><span class="muted">${t("pacenotes.changedInProps")}</span>`,
           { sticky: true }
         )
         .addTo(boxes.layer);
-      L.polyline(pts, { pane: "boxes", color: terrain.colour(r), weight: 3, opacity: 1, interactive: false, ...terrain.dash(r) }).addTo(boxes.layer);
+      L.polyline(drawPts, { pane: "boxes", color: terrain.colour(r), weight: 3, opacity: 1, interactive: false, ...terrain.dash(r) }).addTo(boxes.layer);
     }
   }
   // the rally items, as seen in Props but only to look at: their name on hover, a click goes on to the map

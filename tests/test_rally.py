@@ -576,7 +576,7 @@ def test_spectators_wear_the_games_clothes():
 
 def test_an_ambulance_has_the_countrys_livery_or_the_one_chosen():
     assert (rally.livery_of("FR"), rally.livery_of("MC"), rally.livery_of("KR")) == ("france", "monte_carlo", "spain")
-    assert set(rally.LIVERY.values()) == set(rally.MODELS["ambulance"])
+    assert set(rally.LIVERY.values()) <= set(rally.MODELS["ambulance"])
     one = {"kind": "ambulance", "xy": (100.0, -12.0), "heading": 90.0, "color": None}
     block, _ = ro.build([{**one, "model": None}, {**one, "model": "monte_carlo"}], road(400.0), (0.0, 0.0), "japan")
     tpl = {k.removeprefix(ro.PREFIX): v["acr_render"]["materials"] for k, v in block["templates"].items()}

@@ -155,6 +155,32 @@
           <span class="adv-label" data-i18n="terrain.stones">Loose stones</span><input type="range" data-table="roadside" data-key="loose_stones_pct" data-unit=" %" data-zero="Off"><output></output>
         </div>
         <p id="terrain-stones-none" class="muted small" hidden data-i18n="terrain.stones.none">No loose stones on this road: gravel and dirt roads have them, and asphalt with an Alsace look.</p>
+        <h4 class="terrain-sub" data-i18n="terrain.roadFeel">Road surface &amp; FFB</h4>
+        <div id="rf-box">
+          <div class="row tight" data-i18n-title="terrain.roadFeel.preset.title" title="Physical micro-relief of the road mesh (0.50 m resolution) for realistic suspension &amp; FFB instead of a flat plane">
+            <span class="adv-label" data-i18n="terrain.roadFeel.preset">Profile</span>
+            <select id="rf-preset">
+              <option value="off" data-i18n="terrain.roadFeel.opt.off">Flat (off)</option>
+              <option value="smooth" data-i18n="terrain.roadFeel.opt.smooth">Fresh asphalt</option>
+              <option value="normandy" data-i18n="terrain.roadFeel.opt.normandy">Normandy B-road</option>
+              <option value="worn" data-i18n="terrain.roadFeel.opt.worn">Worn / bumpy</option>
+            </select>
+          </div>
+          <div id="rf-details">
+            <div class="row tight" data-i18n-title="terrain.roadFeel.intensity.title" title="Overall strength of road undulations, crown/ruts, micro-grain and localized bumps">
+              <span class="adv-label" data-i18n="terrain.roadFeel.intensity">Intensity</span>
+              <input type="range" id="rf-intensity" min="0" max="200" step="5" value="100"><output id="rf-intensity-v">100%</output>
+            </div>
+            <div class="row tight">
+              <label data-i18n-title="terrain.roadFeel.lidar.title" title="Real 1.5–12 m road undulations extracted from LiDAR HD (bridge spans excluded)"><input type="checkbox" id="rf-lidar" checked> <span data-i18n="terrain.roadFeel.lidar">LiDAR undulations</span></label>
+              <label data-i18n-title="terrain.roadFeel.crown.title" title="Parabolic road crown, subtle wheel ruts and slight outer-edge roll-off"><input type="checkbox" id="rf-crown" checked> <span data-i18n="terrain.roadFeel.crown">Crown &amp; ruts</span></label>
+            </div>
+            <div class="row tight">
+              <label data-i18n-title="terrain.roadFeel.grain.title" title="Anisotropic left/right-decorrelated multi-frequency micro-bumps for lively steering feedback"><input type="checkbox" id="rf-grain" checked> <span data-i18n="terrain.roadFeel.grain">Micro-grain (L/R)</span></label>
+              <label data-i18n-title="terrain.roadFeel.defects.title" title="Transverse expansion joints at bridges and braking bumps ahead of tight corners"><input type="checkbox" id="rf-defects" checked> <span data-i18n="terrain.roadFeel.defects">Bridge joints &amp; braking bumps</span></label>
+            </div>
+          </div>
+        </div>
         <h4 class="terrain-sub" data-i18n="terrain.markings">Road markings</h4>
         <div id="terrain-paint" class="row tight" data-i18n-title="terrain.paint.title" title="White lines painted on the tarmac (TarmacSmooth) stretches: along both edges, and a centre line where the road is 5 m wide or more, dashed, solid through tight bends ([road_lines] in the stage file for the rest)">
           <label><input type="checkbox" data-kind="road_lines"> <span data-i18n="terrain.paint.lines">Painted lines</span></label>

@@ -42,6 +42,7 @@ from .ground_bake import write_ground_bake
 from .land_cover import write_land_cover
 from .pacenotes import make_pacenotes, road_grip
 from .pacenotes import summary as pacenote_summary
+from .road_surface_feel import RoadFeelContext, braking_corners_from_pacenotes
 from .sculpt import SculptMap, sculpt_path
 from .terrain_edits import SculptedGround, wrap_extra_road
 from .terrain_mesh import ZONES_LIGHT, ZONES_LONG, Frame, build_tiles
@@ -489,7 +490,16 @@ def _drawn_at(s: np.ndarray, runs: list[dict], menu_surface: str) -> np.ndarray:
 
 
 def _terrain_tiles(
-    stage: Stage, road: _Road, ground, frame: Frame, st: np.ndarray, surface, rs_plan, zones, drawn=None
+    stage: Stage,
+    road: _Road,
+    ground,
+    frame: Frame,
+    st: np.ndarray,
+    surface,
+    rs_plan,
+    zones,
+    drawn=None,
+    road_feel: RoadFeelContext | None = None,
 ):
     """The road-adaptive terrain mesh's tiles: the road found as an area (side roads, junction corners) is road in the
     mesh too; painted lines on the tarmac ([road_lines]); the roadside's ditches, verge looks and edge strips. drawn: the
@@ -533,6 +543,7 @@ def _terrain_tiles(
         road_lines=paint,
         banks=banks,
         sidewalk_spec=rs_plan.sidewalk_spec() if rs_plan is not None else None,
+        road_feel=road_feel,
     )
 
 
@@ -746,7 +757,7 @@ def _objects(
             if "power_line" in ra_obj["rally"]:
                 (out / "render").mkdir(exist_ok=True)
                 write_power_wire(out)
-    if mat_bank.materials:
+    if mat_bank.materials or mat_bank.vehicle_liveries:
         (out / "render").mkdir(exist_ok=True)
         mat_bank.write(out)
     if glb is not None:
@@ -897,10 +908,19 @@ def export_stage_ir(
     # the road's look per vertex: a gravel ditch beside dirt is drawn in its soil
     drawn = _drawn_at(s, runs, menu_surface["category"])
     gravel_cuts = _gravel_cut_lines(stage)
+    rf_structs = tuple((float(x["from_m"]), float(x["to_m"])) for x in props.get("structures", []))
+    rf_ctx = RoadFeelContext(
+        config=stage.config.road_feel,
+        seed=stage.name,
+        raw_ground=dtm,
+        structures=rf_structs,
+        braking_zones_s=braking_corners_from_pacenotes(pacenotes, s0=s0),
+        start_s=float(start),
+    )
     tree = cKDTree(g.c3[:, :2])
     pos, prims = fit_terrain(
         lambda zones: _collision(
-            _terrain_tiles(stage, road, ground, frame, st, surface, rs_plan, zones, drawn),
+            _terrain_tiles(stage, road, ground, frame, st, surface, rs_plan, zones, drawn, road_feel=rf_ctx),
             tree,
             frame,
             rock_at,
@@ -908,6 +928,13 @@ def export_stage_ir(
             gravel_cuts=gravel_cuts,
         )
     )
+    if rs_plan is not None and any(r["kind"] == "sidewalk" and r.get("line_en") is not None for r in rs_plan.runs):
+        from .mesh_ground import MeshGround
+        from .roadside import append_free_sidewalk_collision
+
+        pos, prims = append_free_sidewalk_collision(
+            pos, prims, rs_plan, ground, MeshGround(pos, prims, (ox, oy)), (ox, oy), surfaces
+        )
     tri_total = sum(len(v) for v in prims.values())
 
     out = ir_dir(stage, ir_id)  # <location>/<stage>/stage_ir/<IR id>/

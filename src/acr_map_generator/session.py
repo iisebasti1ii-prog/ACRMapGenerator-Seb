@@ -1285,7 +1285,10 @@ class Session:
         depth_m and finish, a fence's or barrier's offset_m, a tape's color, a barbed wire's poles when set; None: back to the rules at build), into the stage's Terrain draft (the stage file on
         Save); the view after."""
         st = self._roadside_stage(key)
-        keys = ("kind", "side", "start", "end", "depth_m", "finish", "offset_m", "color", "poles", "profile", "gutter")
+        keys = (
+            "kind", "side", "start", "end", "depth_m", "finish", "offset_m",
+            "color", "poles", "profile", "gutter", "fill", "line", "closed",
+        )
         clean = None if runs is None else [{k: r[k] for k in keys if r.get(k) is not None} for r in runs]
         self._edit_stage_file(st.name, lambda text: stage_mod.set_roadside_runs(text, clean))
         return self.roadside_view(key)
@@ -1454,6 +1457,27 @@ class Session:
         st = self._roadside_stage(key)
         self._edit_stage_file(st.name, lambda text: set_terrain_edits(text, change))
         return self.terrain_edits(key)
+
+    def road_feel(self, key: str) -> dict:
+        """The stage's [road_feel] physical micro-relief / FFB settings plus available presets."""
+        from .core.road_feel import ROAD_FEEL_PRESETS, RoadFeelConfig, read_road_feel
+
+        st = self.stage(key)
+        has = stage_exists(st.stage_id)
+        cfg = (
+            read_road_feel(stage_mod.terrain_text(st.stage_id))
+            if has
+            else RoadFeelConfig().model_dump()
+        )
+        return {"file": has, "config": cfg, "presets": list(ROAD_FEEL_PRESETS)}
+
+    def set_road_feel(self, key: str, change: dict) -> dict:
+        """Update [road_feel] keys in the stage's Terrain draft; returns road_feel() after."""
+        from .core.road_feel import set_road_feel
+
+        st = self._roadside_stage(key)
+        self._edit_stage_file(st.name, lambda text: set_road_feel(text, change))
+        return self.road_feel(key)
 
     def sculpt_info(self, key: str) -> dict:
         """Summary of the stage's 3D sculpt map (<stage>.sculpt.npz) and Blender export file."""

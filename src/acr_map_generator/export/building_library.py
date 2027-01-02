@@ -476,11 +476,13 @@ def _decode_rgb_square(raw: bytes, cap: int = MAX_TEX_SIZE) -> np.ndarray:
 
 
 class CustomMaterialBank:
-    """Collects MaterialSource objects across all custom buildings and writes `render/custom_tex/*.dds` +
-    `render/custom_materials.json` for `acr-ref`."""
+    """Collects MaterialSource objects (custom buildings, sidewalks, road markings) and custom vehicle liveries
+    (cloned from ACR's M_NonDriveableVehicleMain) and writes `render/custom_tex/*.dds` + `render/custom_materials.json`
+    for `acr-ref`."""
 
     def __init__(self) -> None:
         self.materials: dict[str, MaterialSource] = {}
+        self.vehicle_liveries: dict[str, dict] = {}
 
     def register(self, name: str, src: MaterialSource) -> None:
         self.materials.setdefault(name, src)
@@ -489,20 +491,40 @@ class CustomMaterialBank:
         for k, v in mats.items():
             self.register(k, v)
 
+    def register_vehicle_livery(
+        self,
+        name: str,
+        livery_kind: str,
+        mask_01_bytes: bytes,
+        mask_02_bytes: bytes,
+        colors: dict[str, list[float]],
+    ) -> None:
+        self.vehicle_liveries.setdefault(
+            name,
+            {
+                "vehicle_livery": livery_kind,
+                "mask_01_bytes": mask_01_bytes,
+                "mask_02_bytes": mask_02_bytes,
+                "colors": colors,
+            },
+        )
+
     def write(self, ir_dir: Path) -> Path | None:
-        if not self.materials:
+        if not self.materials and not self.vehicle_liveries:
             return None
         tex_dir = ir_dir / "render" / "custom_tex"
         tex_dir.mkdir(parents=True, exist_ok=True)
         cache_by_hash: dict[str, str] = {}
         manifest: dict[str, dict] = {}
 
-        def cook_bc1(tag: str, img_bytes: bytes | None, solid_rgb: tuple[int, int, int]) -> str:
+        def cook_bc1(
+            tag: str, img_bytes: bytes | None, solid_rgb: tuple[int, int, int], cap: int = MAX_TEX_SIZE
+        ) -> str:
             if img_bytes is not None:
-                h = hashlib.sha1(b"bc1:" + img_bytes).hexdigest()[:12]
+                h = hashlib.sha1(f"bc1:{cap}:".encode() + img_bytes).hexdigest()[:12]
                 if h in cache_by_hash:
                     return cache_by_hash[h]
-                arr = _decode_rgb_square(img_bytes)
+                arr = _decode_rgb_square(img_bytes, cap=cap)
             else:
                 key = f"solid:{solid_rgb}"
                 h = hashlib.sha1(key.encode()).hexdigest()[:12]
@@ -539,6 +561,14 @@ class CustomMaterialBank:
             if src.normal_bytes is not None:
                 entry["normal"] = cook_bc5(f"{name}_nrm", src.normal_bytes)
             manifest[name] = entry
+
+        for name, spec in sorted(self.vehicle_liveries.items()):
+            manifest[name] = {
+                "vehicle_livery": spec["vehicle_livery"],
+                "mask_01": cook_bc1(f"{name}_id01", spec["mask_01_bytes"], (255, 0, 0), cap=2048),
+                "mask_02": cook_bc1(f"{name}_id02", spec["mask_02_bytes"], (255, 0, 0), cap=2048),
+                "colors": spec["colors"],
+            }
 
         out = ir_dir / "render" / "custom_materials.json"
         out.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
@@ -856,6 +886,21 @@ def sidewalk_materials() -> dict[str, MaterialSource]:
         curb_rgb = np.array([174.0, 171.0, 165.0]) + low[..., None] + speck[..., None]
         micro_h = speck * 0.25 + low * 0.15
 
+    # 1b. Smooth poured/brushed concrete slab (no 1 m block joints, for closed concrete traffic islands)
+    slab_rgb = curb_rgb.copy()
+    slab_gx = np.gradient(micro_h, axis=1)
+    slab_gy = np.gradient(micro_h, axis=0)
+    slab_nrm = np.stack([
+        np.clip(128.0 - slab_gx * 4.5, 0, 255),
+        np.clip(128.0 - slab_gy * 4.5, 0, 255),
+        np.full((c_size, c_size), 240.0),
+    ], axis=-1)
+    slab_orm = np.stack([
+        np.full((c_size, c_size), 245.0),
+        np.clip(212.0 - micro_h * 1.4, 180, 245),
+        np.zeros((c_size, c_size)),
+    ], axis=-1)
+
     u_c = np.linspace(0.0, 1.0, c_size, endpoint=False)[None, :]
     # Crisp 1.00 m precast block joint along u = 0 / 1 (~1.8 cm mortar groove + subtle chamfer shadow)
     d_joint = np.minimum(u_c, 1.0 - u_c)
@@ -905,6 +950,33 @@ def sidewalk_materials() -> dict[str, MaterialSource]:
         np.zeros((size, size)),
     ], axis=-1)
 
+    # 3. Natural Normandy lawn grass for landscaped traffic islands (closed sidewalk fill = "grass")
+    rng3 = np.random.default_rng(98304)
+    g_fine = rng3.normal(0.0, 10.5, (size, size))
+    g_blades = rng3.normal(0.0, 6.5, (size, size))
+    g_macro = (
+        np.sin(2 * np.pi * u * 2.0 + 0.7) * np.cos(2 * np.pi * v * 3.0 - 0.4) * 8.0
+        + np.cos(2 * np.pi * u * 5.0 - 2 * np.pi * v * 4.0) * 5.0
+    )
+    grass_rgb = np.stack([
+        74.0 + g_macro * 0.8 + g_fine * 0.75 + g_blades * 0.4,
+        104.0 + g_macro * 1.0 + g_fine * 0.95 + g_blades * 0.6,
+        52.0 + g_macro * 0.5 + g_fine * 0.55 + g_blades * 0.3,
+    ], axis=-1)
+    grass_h = g_fine * 0.45 + g_blades * 0.55
+    ggx = np.gradient(grass_h, axis=1)
+    ggy = np.gradient(grass_h, axis=0)
+    grass_nrm = np.stack([
+        np.clip(128.0 - ggx * 6.0, 0, 255),
+        np.clip(128.0 - ggy * 6.0, 0, 255),
+        np.full((size, size), 236.0),
+    ], axis=-1)
+    grass_orm = np.stack([
+        np.clip(236.0 + g_macro * 1.2, 195, 255),
+        np.clip(226.0 + g_fine * 0.9, 195, 250),
+        np.zeros((size, size)),
+    ], axis=-1)
+
     _SIDEWALK_MAT_CACHE = {
         "sidewalk_curb_1m": MaterialSource(
             name="sidewalk_curb_1m",
@@ -919,6 +991,20 @@ def sidewalk_materials() -> dict[str, MaterialSource]:
             orm_bytes=_png_bytes(asp_orm.astype(np.uint8)),
             normal_bytes=_png_bytes(asp_nrm.astype(np.uint8)),
             roughness=0.84,
+        ),
+        "sidewalk_concrete": MaterialSource(
+            name="sidewalk_concrete",
+            base_color_bytes=_png_bytes(np.clip(slab_rgb, 0, 255).astype(np.uint8)),
+            orm_bytes=_png_bytes(slab_orm.astype(np.uint8)),
+            normal_bytes=_png_bytes(slab_nrm.astype(np.uint8)),
+            roughness=0.84,
+        ),
+        "sidewalk_grass": MaterialSource(
+            name="sidewalk_grass",
+            base_color_bytes=_png_bytes(np.clip(grass_rgb, 0, 255).astype(np.uint8)),
+            orm_bytes=_png_bytes(grass_orm.astype(np.uint8)),
+            normal_bytes=_png_bytes(grass_nrm.astype(np.uint8)),
+            roughness=0.90,
         ),
     }
     return _SIDEWALK_MAT_CACHE

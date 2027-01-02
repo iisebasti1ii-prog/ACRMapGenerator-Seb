@@ -1027,6 +1027,8 @@ button.todo:hover { background: var(--todo-hover); border-color: var(--todo-hove
 .rally-card[hidden] { display: none; }
 .rally-card input[type=number] { width: 56px; }
 .rally-card .row { flex-wrap: nowrap; white-space: nowrap; }
+.rally-card button.on { background: var(--accent); color: var(--accent-text); border-color: var(--accent); }
+.rally-card .magnet-hint { max-width: 260px; white-space: normal; line-height: 1.3; }
 .rally-models { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; }
 .rally-models button { padding: 3px 6px; white-space: nowrap; }
 .rally-models button.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }

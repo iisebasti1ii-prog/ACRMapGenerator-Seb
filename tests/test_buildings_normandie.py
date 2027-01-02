@@ -481,7 +481,7 @@ def test_sidewalk_t2_a2_cs2_and_extruded_mesh(tmp_path: Path):
 
     # Regression: sidewalk PBR textures generate and cook cleanly to .dds without shape errors
     sw_mats = sidewalk_materials()
-    assert set(sw_mats) == {"sidewalk_curb_1m", "sidewalk_asphalt"}
+    assert set(sw_mats) == {"sidewalk_curb_1m", "sidewalk_asphalt", "sidewalk_concrete", "sidewalk_grass"}
     bank = CustomMaterialBank()
     bank.register_many(sw_mats)
     manifest = bank.write(tmp_path)
@@ -983,3 +983,441 @@ def test_field_vertical_vegetation_from_ground_classes(tmp_path: Path):
     # Non-reference fallback skips field cover cleanly
     res_noref = place_cover(stage, {}, edge, (0.0, 256.0), by_ref=False, buildings=blds, ground=FlatGround())
     assert res_noref["field_cover"] == {} and res_noref["grass"] == []
+
+
+def test_mixed_free_roadside_polylines_and_closed_sidewalk_islands(tmp_path: Path):
+    import pytest
+
+    from acr_map_generator.core.stage import RoadsideConfig, RoadsideRun, set_roadside_runs
+    from acr_map_generator.export import roadside as rs
+    from acr_map_generator.export.building_library import CustomMaterialBank
+    from acr_map_generator.session import Session
+
+    tri_ll = [(-0.512, 48.912), (-0.5119, 48.912), (-0.51195, 48.9121)]
+
+    # 1. Schema validation
+    r_island = RoadsideRun(
+        kind="sidewalk",
+        side="right",
+        start=tri_ll[0],
+        end=tri_ll[-1],
+        line=tri_ll,
+        closed=True,
+        profile="a2",
+        gutter=True,
+        fill="grass",
+    )
+    assert r_island.closed is True and r_island.fill == "grass" and len(r_island.line) == 3
+
+    with pytest.raises(ValueError, match="ditch"):
+        RoadsideRun(kind="ditch", side="left", start=tri_ll[0], end=tri_ll[1], line=tri_ll[:2])
+    with pytest.raises(ValueError, match="at least 3"):
+        RoadsideRun(kind="sidewalk", side="left", start=tri_ll[0], end=tri_ll[1], line=tri_ll[:2], closed=True)
+    with pytest.raises(ValueError, match="only sidewalk"):
+        RoadsideRun(kind="guardrail", side="left", start=tri_ll[0], end=tri_ll[1], fill="concrete")
+
+    # 2. TOML serialization & Session.set_roadside_runs roundtrip
+    toml_txt = set_roadside_runs(
+        "[roadside]\nenabled = true\n",
+        [
+            {
+                "kind": "sidewalk",
+                "side": "right",
+                "start": list(tri_ll[0]),
+                "end": list(tri_ll[-1]),
+                "line": [list(p) for p in tri_ll],
+                "closed": True,
+                "profile": "a2",
+                "gutter": True,
+                "fill": "concrete",
+            }
+        ],
+    )
+    assert "closed = true" in toml_txt and 'fill = "concrete"' in toml_txt and "line = [" in toml_txt
+
+    captured = {"text": "[roadside]\nenabled = true\n"}
+
+    class FakeSession:
+        def _roadside_stage(self, key):
+            return SimpleNamespace(name=key)
+
+        def _edit_stage_file(self, name, fn):
+            captured["text"] = fn(captured["text"])
+
+        def roadside_view(self, key):
+            return {"text": captured["text"]}
+
+    Session.set_roadside_runs(
+        FakeSession(),
+        "ss1",
+        [
+            {
+                "kind": "sidewalk",
+                "side": "left",
+                "start": list(tri_ll[0]),
+                "end": list(tri_ll[-1]),
+                "line": [list(p) for p in tri_ll],
+                "closed": True,
+                "fill": "grass",
+            }
+        ],
+    )
+    assert "closed = true" in captured["text"] and 'fill = "grass"' in captured["text"]
+
+    # 3. 3D visual meshes + driveable collision triangles for open & closed free sidewalks
+    def flat_ground(q):
+        return np.full(len(q), 100.0, dtype=np.float64)
+
+    # Open mixed/free L-shaped sidewalk
+    open_pts = np.array([[0.0, 0.0], [10.0, 0.0], [10.0, 8.0]], dtype=np.float64)
+    mesh_open, orig_open, col_open = rs._build_free_sidewalk_mesh(
+        open_pts, 1.0, 0.0, 0.0, "t2", True, False, "asphalt", flat_ground
+    )
+    assert mesh_open is not None and orig_open is not None
+    assert "sidewalk_curb_1m" in mesh_open.primitives and "sidewalk_asphalt" in mesh_open.primitives
+    assert "DitchConcreteHard" in col_open and len(col_open["DitchConcreteHard"][1]) > 0
+
+    # Closed traffic island (both CCW and CW polygons) with all 3 fill choices
+    ccw_island = np.array([[0.0, 0.0], [8.0, 0.0], [8.0, 5.0], [3.0, 7.0], [0.0, 5.0]], dtype=np.float64)
+    cw_island = ccw_island[::-1].copy()
+    for pts_in in (ccw_island, cw_island):
+        for fill, expected_vis, expected_col in (
+            ("asphalt", "sidewalk_asphalt", "DitchConcreteHard"),
+            ("concrete", "sidewalk_concrete", "DitchConcreteHard"),
+            ("grass", "sidewalk_grass", "GRS+"),
+        ):
+            mesh_i, orig_i, col_i = rs._build_free_sidewalk_mesh(
+                pts_in, 1.0, 0.0, 0.0, "t2", True, True, fill, flat_ground
+            )
+            assert mesh_i is not None and orig_i is not None
+            assert "sidewalk_curb_1m" in mesh_i.primitives
+            assert expected_vis in mesh_i.primitives
+            assert expected_col in col_i
+            c_verts, c_tris = col_i[expected_col]
+            assert len(c_tris) > 0
+            # Verify collision winding is upward (+Y in IR coordinates)
+            v0, v1, v2 = c_verts[c_tris[:, 0]], c_verts[c_tris[:, 1]], c_verts[c_tris[:, 2]]
+            ny = np.cross(v1 - v0, v2 - v0)[:, 1]
+            assert np.all(ny >= -1e-6)
+
+    # 4. End-to-end plan_roadside + build_objects + append_free_sidewalk_collision + tape_lines
+    class FlatDTM:
+        def sample(self, e, n):
+            return np.full(np.shape(e), 100.0, dtype=float)
+
+    cl = np.column_stack([np.arange(0.0, 60.0, 2.0), np.zeros(30), np.full(30, 100.0)])
+    hw = np.full(30, 3.0)
+    cf = np.zeros(30)
+    free_runs = [
+        {
+            "kind": "sidewalk",
+            "side": "right",
+            "from_m": 10.0,
+            "to_m": 20.0,
+            "line_en": np.array([[10.0, -5.0], [18.0, -5.0], [18.0, -10.0], [10.0, -10.0]]),
+            "closed": True,
+            "profile": "a2",
+            "gutter": False,
+            "fill": "grass",
+        },
+        {
+            "kind": "guardrail",
+            "side": "left",
+            "from_m": 5.0,
+            "to_m": 25.0,
+            "line_en": np.array([[5.0, 4.0], [15.0, 4.0], [20.0, 10.0]]),
+            "closed": False,
+        },
+        {
+            "kind": "wire_fence",
+            "side": "left",
+            "from_m": 25.0,
+            "to_m": 40.0,
+            "line_en": np.array([[25.0, 5.0], [35.0, 5.0], [40.0, 12.0]]),
+            "closed": False,
+        },
+        {
+            "kind": "wall",
+            "side": "right",
+            "from_m": 25.0,
+            "to_m": 35.0,
+            "line_en": np.array([[25.0, -4.0], [35.0, -6.0]]),
+            "closed": False,
+        },
+        {
+            "kind": "hedge",
+            "side": "left",
+            "from_m": 40.0,
+            "to_m": 50.0,
+            "line_en": np.array([[40.0, 5.0], [50.0, 8.0]]),
+            "closed": False,
+        },
+        {
+            "kind": "barbed_wire",
+            "side": "right",
+            "from_m": 38.0,
+            "to_m": 46.0,
+            "line_en": np.array([[38.0, -5.0], [44.0, -5.0], [44.0, -9.0], [38.0, -9.0]]),
+            "closed": True,
+            "poles": "post",
+        },
+    ]
+    plan = rs.plan_roadside(
+        FlatDTM(), cl, hw, cf, RoadsideConfig(enabled=True), runs=free_runs, rule_kinds=set()
+    )
+    assert len(plan.runs) == len(free_runs)
+    # Free sidewalk must NOT carve main road verge
+    assert not np.any(plan.sidewalk["left"]) and not np.any(plan.sidewalk["right"])
+
+    bank = CustomMaterialBank()
+    block, protos, lines = rs.build_objects(plan, FlatDTM(), cl, hw, cf, (0.0, 0.0), 0.0, 60.0, mat_bank=bank)
+    assert block is not None
+    # Regression: both stage.json objects block and roadside.geojson must serialize cleanly to JSON (no ndarray)
+    assert json.dumps(block)
+    geojson_path = tmp_path / "roadside.geojson"
+    rs.write_preview(geojson_path, "EPSG:2154", plan, lines, cl, hw)
+    gj = json.loads(geojson_path.read_text(encoding="utf-8"))
+    assert len(gj["features"]) >= len(free_runs)
+    tpl_names = set(block["templates"].keys())
+    assert any(n.startswith("acrmg_sidewalk_") for n in tpl_names)
+    assert "acrmg_guardrail" in tpl_names
+    assert "acrmg_line_wire_fence" in tpl_names
+    assert "acrmg_retaining_wall" in tpl_names
+    assert any(n.startswith("acrmg_hedge_") for n in tpl_names)
+    assert {"sidewalk_curb_1m", "sidewalk_grass"} <= set(bank.materials.keys())
+
+    # append_free_sidewalk_collision appends both curb (DitchConcreteHard) and grass deck (GRS+)
+    base_pos = np.array([[0.0, 100.0, 0.0], [1.0, 100.0, 0.0], [0.0, 100.0, -1.0]], dtype=np.float64)
+    base_mats = {"GRS+": np.array([[0, 1, 2]], dtype=np.int64)}
+    surfaces = {"terrain": "GRS+"}
+    new_pos, new_mats = rs.append_free_sidewalk_collision(
+        base_pos, base_mats, plan, FlatDTM(), None, (0.0, 0.0), surfaces
+    )
+    assert "DitchConcreteHard" in new_mats and len(new_mats["DitchConcreteHard"]) > 0
+    assert len(new_mats["GRS+"]) > 1 and len(new_pos) > len(base_pos)
+
+    # tape_lines + runs_in_metres build a closed loop for a free closed barbed_wire run via CRS projection
+    from pyproj import Transformer
+
+    to_en = Transformer.from_crs("EPSG:4326", "EPSG:2154", always_xy=True)
+    e0, n0 = to_en.transform(-0.512, 48.912)
+    cl_fr = np.column_stack([np.linspace(e0 - 30.0, e0 + 30.0, 31), np.full(31, n0), np.full(31, 100.0)])
+    s_fr = np.linspace(0.0, 60.0, 31)
+    hw_fr = np.full(31, 3.0)
+    bw_run = RoadsideRun(
+        kind="barbed_wire",
+        side="right",
+        start=tri_ll[0],
+        end=tri_ll[-1],
+        line=tri_ll,
+        closed=True,
+        poles="post",
+    )
+    fake_stage = SimpleNamespace(
+        area=SimpleNamespace(crs="EPSG:2154"),
+        config=SimpleNamespace(roadside=RoadsideConfig(enabled=True, runs=[bw_run])),
+    )
+    tapes = rs.tape_lines(fake_stage, cl_fr, hw_fr, s_fr, 0.0, 60.0)
+    assert len(tapes) == 1 and tapes[0]["kind"] == "barbed_wire" and tapes[0]["poles"] == "post"
+    # Closed loop returns back to its first point
+    assert np.allclose(tapes[0]["line"][0], tapes[0]["line"][-1], atol=1e-6)
+
+
+def test_vsav_ambulance_livery_assets_and_manifest(tmp_path: Path):
+    from acr_map_generator.core.rally import MODELS, OWN_LIVERY, RallyObject
+    from acr_map_generator.export import rally_objects as ro
+    from acr_map_generator.export.building_library import CustomMaterialBank
+    from acr_map_generator.export.rally import Track
+
+    # "vsav" is an additional choice alongside "france" (FR default stays "france")
+    assert "vsav" in MODELS["ambulance"] and "france" in MODELS["ambulance"]
+    assert OWN_LIVERY["FR"] == "france"
+    obj = RallyObject(kind="ambulance", at=(-0.512, 48.912), model="vsav")
+    assert obj.model == "vsav"
+
+    # Both PNG assets exist at full 2048x2048 resolution
+    veh_dir = Path(__file__).resolve().parents[1] / "src" / "acr_map_generator" / "assets" / "vehicles"
+    for fn in ("vsav_id01.png", "vsav_id02.png"):
+        assert (veh_dir / fn).is_file()
+
+    # Building a rally_objects block with ambulance model="vsav" emits custom:ambulance_vsav & registers livery in bank
+    class FlatDTM:
+        def sample(self, e, n):
+            return np.full(np.shape(e), 100.0, dtype=float)
+
+    cl = np.column_stack([np.arange(0.0, 60.0, 2.0), np.zeros(30), np.full(30, 100.0)])
+    s = np.arange(0.0, 60.0, 2.0)
+    hw = np.full(30, 3.0)
+    track = Track(cl, (hw, hw), s, FlatDTM())
+    bank = CustomMaterialBank()
+    block, _ = ro.build(
+        [{"kind": "ambulance", "xy": (20.0, 5.0), "heading": 90.0, "model": "vsav"}],
+        track,
+        (0.0, 0.0),
+        livery="france",
+        mat_bank=bank,
+    )
+    assert block is not None
+    assert json.dumps(block)
+    van_tpl = block["templates"]["acrmg_rally_ambulance_vsav"]
+    assert van_tpl["acr_render"]["materials"] == [None, None, "custom:ambulance_vsav"]
+    lights_tpl = block["templates"]["acrmg_rally_ambulance_vsav_lights"]
+    assert "MI_AmbulanceAccessoriesGlassFrance" in lights_tpl["acr_render"]["materials"][0]
+    assert "ambulance_vsav" in bank.vehicle_liveries
+
+    # CustomMaterialBank.write cooks both 2048x2048 BC1 DDS masks and writes custom_materials.json
+    manifest_path = bank.write(tmp_path)
+    assert manifest_path is not None and manifest_path.is_file()
+    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    entry = manifest["ambulance_vsav"]
+    assert entry["vehicle_livery"] == "ambulance"
+    assert (tmp_path / entry["mask_01"]).is_file()
+    assert (tmp_path / entry["mask_02"]).is_file()
+    assert set(entry["colors"]) == {
+        "BodyColor(R)", "BodyColor(G)", "BodyColor(B)", "BodyColor(C)", "BodyColor(M)", "BodyColor(Y)"
+    }
+
+
+def test_closed_island_smooth_corners_and_domed_ground_fill():
+    """Closed traffic islands round sharp clicked corners smoothly and tessellate their interior so a convex ground
+    bump inside the island never pokes through the top fill."""
+    from acr_map_generator.export.roadside import _build_free_sidewalk_mesh, _smooth_polyline_corners
+
+    tri = np.array([[0.0, 0.0], [10.0, 0.0], [5.0, 6.0]], dtype=np.float64)
+    smooth = _smooth_polyline_corners(tri, closed=True, max_cut_m=1.1, passes=3)
+    assert len(smooth) > len(tri) * 2
+    # Bounded Chaikin stays inside the original triangle's bounding box
+    assert smooth[:, 0].min() >= -1e-6 and smooth[:, 0].max() <= 10.0 + 1e-6
+    assert smooth[:, 1].min() >= -1e-6 and smooth[:, 1].max() <= 6.0 + 1e-6
+    # Sharp ~120 deg corners are rounded into gentle consecutive steps (< 35 deg)
+    segs = np.roll(smooth, -1, axis=0) - smooth
+    segs /= np.maximum(np.hypot(segs[:, 0], segs[:, 1]), 1e-9)[:, None]
+    dots = (segs * np.roll(segs, -1, axis=0)).sum(axis=1)
+    assert float(dots.min()) > 0.75
+
+    # Domed terrain: +0.35 m bump centered at (5, 2) well above the 0.06 m A2 curb height
+    def domed_ground(en: np.ndarray) -> np.ndarray:
+        r2 = (en[:, 0] - 5.0) ** 2 + (en[:, 1] - 2.0) ** 2
+        return 100.0 + 0.35 * np.exp(-r2 / 4.0)
+
+    mesh, origin, col_map = _build_free_sidewalk_mesh(
+        tri,
+        sg=1.0,
+        ox=0.0,
+        oy=0.0,
+        profile="a2",
+        gutter=False,
+        closed=True,
+        fill="asphalt",
+        ground_fn=domed_ground,
+    )
+    assert mesh is not None and origin is not None
+    # Visual top vertices near the center (5, 2) must rise above 100.35 + 0.06 = 100.41 m
+    world_y = mesh.positions[:, 1] + origin[1]
+    assert float(world_y.max()) > 100.38
+    # Collision vertices must also follow the interior dome
+    col_v, _ = col_map["DitchConcreteHard"]
+    assert float(col_v[:, 1].max()) > 100.37
+
+
+def test_road_feel_config_and_micro_relief_layers():
+    """Verify [road_feel] TOML persistence and all 4 physical micro-relief layers + terrain_mesh integration."""
+    from acr_map_generator.core.road_feel import RoadFeelConfig, read_road_feel, set_road_feel
+    from acr_map_generator.export.road_surface_feel import (
+        RoadFeelContext,
+        braking_corners_from_pacenotes,
+        compute_road_relief,
+    )
+    from acr_map_generator.export.terrain_mesh import Frame, build_tiles
+
+    # 1. Config TOML round-trip
+    base_toml = 'schema = "acrmg/stage"\nversion = 1\n'
+    assert read_road_feel(base_toml) == RoadFeelConfig().model_dump()
+    updated = set_road_feel(base_toml, {"preset": "worn", "intensity": 1.35, "micro_grain": False})
+    assert "[road_feel]" in updated
+    parsed = read_road_feel(updated)
+    assert parsed["preset"] == "worn" and parsed["intensity"] == 1.35 and parsed["micro_grain"] is False
+    reset = set_road_feel(updated, RoadFeelConfig().model_dump())
+    assert "[road_feel]" not in reset
+
+    # 2. Pacenotes braking-corner extraction (handles make_pacenotes dict)
+    pn = {
+        "tokens": [
+            {"kind": "corner", "severity": "5", "corner_start_gate": 80.0},
+            {"kind": "corner", "severity": "2", "corner_start_gate": 160.0},
+            {"kind": "corner", "severity": "hairpin", "corner_start_gate": 260.0},
+            {"kind": "finish", "distance_m": 400.0},
+        ]
+    }
+    brakes = braking_corners_from_pacenotes(pn, s0=10.0)
+    assert brakes == (170.0, 270.0)
+
+    # 3. Direct relief layer tests on a 300 m straight road
+    st = np.arange(0.0, 300.0, 0.5)
+    hl = np.full((len(st), 1), 3.0)
+    hr = np.full((len(st), 1), 3.0)
+    cols = np.array([-3.0, -2.25, -1.5, -0.75, 0.0, 0.75, 1.5, 2.25, 3.0])
+    road_offs = np.broadcast_to(cols, (len(st), len(cols))).copy()
+    px = np.broadcast_to(st[:, None], road_offs.shape)
+    py = road_offs.copy()
+    z_planar = np.full_like(road_offs, 100.0)
+
+    class BumpyDTM:
+        def sample(self, e, n):
+            e_a = np.asarray(e, dtype=np.float64)
+            # Real 6 m undulation (2 cm) + huge 2 m ravine drop on bridge [100..120] + single LiDAR spike at s=50
+            z = 100.0 + 0.020 * np.sin(2.0 * np.pi * e_a / 6.0)
+            z = np.where((e_a >= 100.0) & (e_a <= 120.0), 96.0, z)
+            z = np.where(np.abs(e_a - 50.0) < 0.3, 104.0, z)
+            return z
+
+    sw_left = (st >= 200.0) & (st <= 220.0)
+    ctx = RoadFeelContext(
+        config=RoadFeelConfig(preset="normandy", intensity=1.0),
+        seed="suisse_normande_ss1",
+        raw_ground=BumpyDTM(),
+        structures=((100.0, 120.0),),
+        braking_zones_s=brakes,
+        start_s=20.0,
+    )
+    dz, stats = compute_road_relief(
+        ctx, st, road_offs, hl, hr, px, py, z_planar, lambda x, y: (x, -y), sw_left=sw_left
+    )
+    assert stats["lidar_rms_mm"] > 1.0
+    assert stats["profile_rms_mm"] > 3.0
+    assert stats["grain_rms_mm"] > 1.0
+    assert stats["defects_rms_mm"] > 0.3
+    # Start line window [12..28] is smoothly tapered to 0 at s=20
+    assert float(np.max(np.abs(dz[st == 20.0]))) < 1e-6
+    # Single 4 m LiDAR spike at s=50 was rejected cleanly (< 4.5 cm cap)
+    assert float(np.max(np.abs(dz[np.abs(st - 50.0) < 2.0]))) < 0.045
+    # Bridge ravine (-4 m) did NOT sink the road; instead bridge expansion joint gives positive pulse near s=100
+    assert float(dz[(st >= 108.0) & (st <= 112.0)].min()) > -0.045
+    # Left sidewalk edge [200..220] has zero displacement at outermost left column
+    assert float(np.max(np.abs(dz[sw_left, 0]))) < 1e-6
+    # Left vs right wheel tracks are genuinely asymmetric (L/R micro-grain decorrelation)
+    assert float(np.std(dz[:, 2] - dz[:, 6])) > 0.001
+
+    # 4. Full terrain_mesh.build_tiles integration (active vs off)
+    class FlatGround:
+        bounds = (-20.0, -40.0, 100.0, 40.0)
+        res = 1.0
+
+        def sample(self, x, y):
+            return np.full(np.shape(x), 100.0, dtype=np.float64)
+
+    cl = np.column_stack([np.arange(0.0, 82.0, 2.0), np.zeros(41)])
+    frame = Frame(0.0, 0.0)
+    tiles_off = build_tiles(
+        FlatGround(), frame, cl, 3.0, "TarmacSmooth", road_z=np.full(41, 100.0), verbose=False,
+        road_feel=RoadFeelContext(config=RoadFeelConfig(preset="off"), seed="t"),
+    )
+    tiles_on = build_tiles(
+        FlatGround(), frame, cl, 3.0, "TarmacSmooth", road_z=np.full(41, 100.0), verbose=False,
+        road_feel=RoadFeelContext(config=RoadFeelConfig(preset="normandy"), seed="t", raw_ground=FlatGround()),
+    )
+    road_z_off = np.concatenate([t.positions[t.materials["road_TarmacSmooth"].ravel(), 2] for t in tiles_off if "road_TarmacSmooth" in t.materials])
+    road_z_on = np.concatenate([t.positions[t.materials["road_TarmacSmooth"].ravel(), 2] for t in tiles_on if "road_TarmacSmooth" in t.materials])
+    assert float(np.ptp(road_z_off)) < 1e-6
+    assert float(np.ptp(road_z_on)) > 0.015  # live crown + ruts + micro-grain in collision mesh
+    assert len(road_z_on) > len(road_z_off)  # 0.50 m high-res road ribbon

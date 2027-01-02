@@ -97,7 +97,7 @@ MODELS: dict[str, dict[str, tuple[str, ...]]] = {
     },
     "crew_van": {v: ("white", "gray", "black", "blue", "red") for v in ("cargo", "passenger")},
     "ambulance": {  # its livery, painted one way
-        v: () for v in ("france", "monte_carlo", "greece", "spain", "wales", "finland", "sweden", "japan")
+        v: () for v in ("france", "vsav", "monte_carlo", "greece", "spain", "wales", "finland", "sweden", "japan")
     },
     "recovery_tractor": {"tractor": ("green", "red", "blue")},
     "junction_arrow": {v: ("orange", "yellow") for v in ("left", "right", "straight")},  # as the drivers see it

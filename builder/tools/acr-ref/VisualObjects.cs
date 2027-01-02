@@ -60,7 +60,8 @@ internal static partial class VisualObjects
     public static (Dictionary<string, ProcMesh.Section> sections, JsonObject report) Build(
         StageBuild.Ir ir, StageBuild.Placement pl, Toml cfg, ObjectColliders.Result objs, Func<V3, bool> inPhysicsBounds, string vegetation, string? canopies = null,
         Func<string, bool>? dr2Materials = null, Func<string, int, GameMesh.Data>? gameMesh = null, GameMeshInstances? byRef = null,
-        long decorRoom = long.MaxValue, Action<RoadRefusal>? roadRefusal = null, Func<string, bool>? customMaterials = null)   // fork extension: byRef, decorRoom, roadRefusal, customMaterials
+        long decorRoom = long.MaxValue, Action<RoadRefusal>? roadRefusal = null, Func<string, bool>? customMaterials = null,
+        Dictionary<string, string>? customGameMats = null)   // fork extension: byRef, decorRoom, roadRefusal, customMaterials, customGameMats
     {
         int maxMeshTris = (int)cfg.Num("objects", "max_mesh_triangles");
         int maxGameTris = MaxGameTriangles(cfg, maxMeshTris);   // fork extension
@@ -101,7 +102,7 @@ internal static partial class VisualObjects
         {
             if (strips.Has(tname)) continue;   // fork extension
             if (decor.SkipTemplate(tname, tpl)) continue;   // fork extension: decor while decor is off, its game mesh not read
-            if (gameMesh is not null && tpl?["acr_render"] is JsonObject ar) AddGameMesh(tname, ar, gameMesh, skipMats, meshes, sec, gameMeshes);   // fork extension
+            if (gameMesh is not null && tpl?["acr_render"] is JsonObject ar) AddGameMesh(tname, ar, gameMesh, skipMats, meshes, sec, gameMeshes, customGameMats);   // fork extension
         }
         MarkOnRoad(templates, meshes);   // fork extension: OnRoad.cs
         MarkOnSurface(templates, meshes);   // fork extension: OnSurface.cs

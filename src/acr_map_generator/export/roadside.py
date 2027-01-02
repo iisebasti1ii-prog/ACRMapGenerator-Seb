@@ -44,7 +44,7 @@ from pathlib import Path
 
 import numpy as np
 from scipy.ndimage import distance_transform_edt, maximum_filter1d, median_filter, uniform_filter1d
-from scipy.spatial import cKDTree
+from scipy.spatial import Delaunay, cKDTree
 
 from ..core.curve import arc_length, left_normals, resample
 from .building_library import CustomMaterialBank, sidewalk_materials
@@ -617,9 +617,12 @@ def plan_roadside(
 
     def given(kind: str, side: str, key: str | None = None):
         """Where the runs of a kind lie on a side (bool per sample); with key, also that key's value per sample
-        (object, None where a run leaves it unset; a later run wins where runs overlap)."""
+        (object, None where a run leaves it unset; a later run wins where runs overlap). Runs with a free/mixed
+        2D `line_en` are built directly from their polyline rather than carving the main road verge."""
         m, v = np.zeros(n, dtype=bool), np.full(n, None, dtype=object)
         for r in runs or ():
+            if r.get("line_en") is not None:
+                continue
             if r["kind"] == kind and r["side"] == side:
                 a, b = sorted((r["from_m"], r["to_m"]))
                 k = (s >= a - 1e-6) & (s <= b + 1e-6)
@@ -822,7 +825,21 @@ def plan_roadside(
                     r["profile"] = str(sidewalk_profile[side][a] or "t2")
                     r["gutter"] = bool(sidewalk_gutter[side][a])
                 plan.runs.append(r)
-    for r in runs or ():  # lines of the game's pieces: as placed (no rule places them)
+    for r in runs or ():  # lines of the game's pieces: as placed (no rule places them), and free/mixed polylines
+        if r.get("line_en") is not None:
+            a, b = sorted((r["from_m"], r["to_m"]))
+            entry = {
+                "kind": r["kind"],
+                "side": r["side"],
+                "from_m": float(a),
+                "to_m": float(b),
+                "line_en": r["line_en"],
+            }
+            for k in ("closed", "profile", "gutter", "fill", "offset_m", "color", "poles"):
+                if r.get(k) is not None:
+                    entry[k] = r[k]
+            plan.runs.append(entry)
+            continue
         if r["kind"] in LINE_KINDS:
             a, b = sorted((r["from_m"], r["to_m"]))
             plan.runs.append({"kind": r["kind"], "side": r["side"], "from_m": float(a), "to_m": float(b)})
@@ -1203,6 +1220,502 @@ def _sidewalk_profile_pts(profile: str, gutter: bool) -> list[tuple[float, float
     return pts
 
 
+def _clean_poly(en: np.ndarray, closed: bool = False) -> np.ndarray:
+    """Remove consecutive near-duplicate vertices (< 5 cm) from a 2D polyline `(n, 2)`."""
+    pts = np.asarray(en, dtype=np.float64).reshape(-1, 2)
+    out = [pts[0]]
+    for p in pts[1:]:
+        if float(np.hypot(*(p - out[-1]))) > 0.05:
+            out.append(p)
+    if closed and len(out) > 2 and float(np.hypot(*(out[-1] - out[0]))) <= 0.05:
+        out.pop()
+    return np.asarray(out, dtype=np.float64)
+
+
+def _resample_polyline(en: np.ndarray, step: float = FINE, closed: bool = False) -> tuple[np.ndarray, np.ndarray]:
+    """Resample 2D polyline `en` to max segment length `step` while preserving all corner vertices.
+    For `closed=True`, returns the open ring of unique vertices `(m, 2)` plus arc lengths `(m + 1,)` including the
+    closing edge back to `pts[0]`."""
+    raw = _clean_poly(en, closed=closed)
+    need = 3 if closed else 2
+    if len(raw) < need:
+        return np.zeros((0, 2), dtype=np.float64), np.zeros(0, dtype=np.float64)
+    segs = list(zip(raw, np.roll(raw, -1, axis=0))) if closed else list(zip(raw[:-1], raw[1:]))
+    pts_l: list[np.ndarray] = []
+    for a, b in segs:
+        dist = float(np.hypot(*(b - a)))
+        k = max(1, int(np.ceil(dist / max(step, 0.25))))
+        for j in range(k):
+            t = j / k
+            pts_l.append(a + (b - a) * t)
+    if not closed:
+        pts_l.append(raw[-1])
+    pts = np.asarray(pts_l, dtype=np.float64)
+    if closed:
+        d = np.hypot(*(np.roll(pts, -1, axis=0) - pts).T)
+        s_cum = np.concatenate([[0.0], np.cumsum(d)])
+    else:
+        d = np.hypot(*np.diff(pts, axis=0).T)
+        s_cum = np.concatenate([[0.0], np.cumsum(d)])
+    return pts, s_cum
+
+
+def _miter_normals(pts: np.ndarray, sg: float, closed: bool = False, miter_cap: float = 1.8) -> np.ndarray:
+    """2D miter offset vectors at each vertex of `pts` (`sg=+1` left `(-ty, tx)`, `sg=-1` right `(ty, -tx)`)."""
+    n = len(pts)
+    if n < 2:
+        return np.zeros((n, 2), dtype=np.float64)
+    if closed:
+        nxt = np.roll(pts, -1, axis=0) - pts
+        prv = pts - np.roll(pts, 1, axis=0)
+    else:
+        diffs = np.diff(pts, axis=0)
+        nxt = np.vstack([diffs, diffs[-1:]])
+        prv = np.vstack([diffs[:1], diffs])
+    n1 = np.column_stack([-sg * prv[:, 1], sg * prv[:, 0]])
+    n2 = np.column_stack([-sg * nxt[:, 1], sg * nxt[:, 0]])
+    n1 /= np.maximum(np.hypot(n1[:, 0], n1[:, 1]), 1e-9)[:, None]
+    n2 /= np.maximum(np.hypot(n2[:, 0], n2[:, 1]), 1e-9)[:, None]
+    bis = n1 + n2
+    bl = np.hypot(bis[:, 0], bis[:, 1])
+    bis = np.where(bl[:, None] > 1e-6, bis / np.maximum(bl, 1e-6)[:, None], n2)
+    denom = np.clip((bis * n2).sum(axis=1), 1.0 / miter_cap, 1.0)
+    return bis / denom[:, None]
+
+
+def _polygon_signed_area(poly: np.ndarray) -> float:
+    x, y = poly[:, 0], poly[:, 1]
+    return float(0.5 * (np.dot(x, np.roll(y, -1)) - np.dot(y, np.roll(x, -1))))
+
+
+def _ear_clip_polygon(poly: np.ndarray) -> np.ndarray:
+    """Robust 2D ear-clipping triangulation of a simple CCW polygon `(n, 2)` -> `(m, 3)` triangle indices."""
+    n = len(poly)
+    if n < 3:
+        return np.zeros((0, 3), dtype=np.int64)
+    if n == 3:
+        return np.array([[0, 1, 2]], dtype=np.int64)
+    idx = list(range(n))
+    tris: list[list[int]] = []
+
+    def cross2(a, b, c) -> float:
+        return float((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]))
+
+    def in_tri(p, a, b, c) -> bool:
+        c1 = cross2(a, b, p)
+        c2 = cross2(b, c, p)
+        c3 = cross2(c, a, p)
+        return c1 >= -1e-9 and c2 >= -1e-9 and c3 >= -1e-9
+
+    guard = n * n + 10
+    while len(idx) > 3 and guard > 0:
+        guard -= 1
+        clipped = False
+        m = len(idx)
+        for k in range(m):
+            ia, ib, ic = idx[(k - 1) % m], idx[k], idx[(k + 1) % m]
+            pa, pb, pc = poly[ia], poly[ib], poly[ic]
+            if cross2(pa, pb, pc) <= 1e-9:
+                continue
+            if any(
+                in_tri(poly[j], pa, pb, pc) for j in idx if j not in (ia, ib, ic)
+            ):
+                continue
+            tris.append([ia, ib, ic])
+            idx.pop(k)
+            clipped = True
+            break
+        if not clipped:
+            # Degenerate/collinear corner fallback: clip smallest positive/non-negative corner
+            best = max(range(len(idx)), key=lambda k: cross2(poly[idx[(k - 1) % len(idx)]], poly[idx[k]], poly[idx[(k + 1) % len(idx)]]))
+            ia, ib, ic = idx[(best - 1) % len(idx)], idx[best], idx[(best + 1) % len(idx)]
+            tris.append([ia, ib, ic])
+            idx.pop(best)
+    if len(idx) == 3:
+        tris.append([idx[0], idx[1], idx[2]])
+    return np.asarray(tris, dtype=np.int64)
+
+
+def _smooth_polyline_corners(
+    en: np.ndarray,
+    closed: bool = False,
+    max_cut_m: float = 1.2,
+    passes: int = 3,
+) -> np.ndarray:
+    """Round sharp clicked vertices using bounded Chaikin corner cutting so straight sides remain straight while
+    corners turn into smooth continuous curves (never overshooting the convex hull)."""
+    pts = _clean_poly(en, closed=closed)
+    need = 3 if closed else 2
+    if len(pts) < need or (not closed and len(pts) < 3):
+        return pts
+    cur = pts
+    for p_idx in range(passes):
+        n = len(cur)
+        if n < 3:
+            break
+        frac = 0.34 if p_idx == 0 else 0.25
+        cap = max_cut_m * (0.5**p_idx)
+        out: list[np.ndarray] = []
+        if not closed:
+            out.append(cur[0])
+        start = 0 if closed else 1
+        end = n if closed else n - 1
+        for i in range(start, end):
+            prev_p = cur[(i - 1) % n]
+            curr_p = cur[i]
+            next_p = cur[(i + 1) % n]
+            v1 = curr_p - prev_p
+            v2 = next_p - curr_p
+            l1 = float(np.hypot(v1[0], v1[1]))
+            l2 = float(np.hypot(v2[0], v2[1]))
+            if l1 < 1e-4 or l2 < 1e-4:
+                out.append(curr_p)
+                continue
+            u1 = v1 / l1
+            u2 = v2 / l2
+            # Already nearly straight (< ~3 deg): keep vertex unsplit
+            if float(u1[0] * u2[0] + u1[1] * u2[1]) > 0.9985:
+                out.append(curr_p)
+                continue
+            d1 = min(l1 * frac, cap)
+            d2 = min(l2 * frac, cap)
+            out.append(curr_p - u1 * d1)
+            out.append(curr_p + u2 * d2)
+        if not closed:
+            out.append(cur[-1])
+        cur = _clean_poly(np.asarray(out, dtype=np.float64), closed=closed)
+    return cur
+
+
+def _points_in_polygon(pts: np.ndarray, poly: np.ndarray) -> np.ndarray:
+    """Vectorized even-odd ray-casting point-in-polygon test for `(k, 2)` points against closed ring `(m, 2)`."""
+    x = pts[:, 0]
+    y = pts[:, 1]
+    px = poly[:, 0]
+    py = poly[:, 1]
+    qx = np.roll(px, -1)
+    qy = np.roll(py, -1)
+    inside = np.zeros(len(pts), dtype=bool)
+    for i in range(len(poly)):
+        yi, yj = py[i], qy[i]
+        xi, xj = px[i], qx[i]
+        cond = (yi > y) != (yj > y)
+        if not np.any(cond):
+            continue
+        x_int = xi + (y[cond] - yi) * (xj - xi) / (yj - yi)
+        inside[cond] ^= x[cond] < x_int
+    return inside
+
+
+def _min_dist_to_poly_edges(pts: np.ndarray, poly: np.ndarray) -> np.ndarray:
+    """Minimum Euclidean distance from each point in `(k, 2)` to any edge of closed polygon `(m, 2)`."""
+    a = poly
+    b = np.roll(poly, -1, axis=0)
+    ab = b - a
+    ab2 = np.maximum((ab * ab).sum(axis=1), 1e-12)
+    min_d2 = np.full(len(pts), np.inf, dtype=np.float64)
+    for i in range(len(poly)):
+        ap = pts - a[i]
+        t = np.clip((ap[:, 0] * ab[i, 0] + ap[:, 1] * ab[i, 1]) / ab2[i], 0.0, 1.0)
+        dx = ap[:, 0] - t * ab[i, 0]
+        dy = ap[:, 1] - t * ab[i, 1]
+        min_d2 = np.minimum(min_d2, dx * dx + dy * dy)
+    return np.sqrt(min_d2)
+
+
+def _triangulate_island_fill(inner_en: np.ndarray, spacing: float = 0.70) -> tuple[np.ndarray, np.ndarray]:
+    """Triangulate closed CCW polygon `inner_en` `(m, 2)` with interior Steiner grid vertices so the top deck follows
+    the underlying terrain/road height everywhere instead of bridging straight across bumps."""
+    n = len(inner_en)
+    if n < 3:
+        return inner_en, np.zeros((0, 3), dtype=np.int64)
+    min_xy = inner_en.min(axis=0)
+    max_xy = inner_en.max(axis=0)
+    xs = np.arange(min_xy[0] + spacing * 0.5, max_xy[0], spacing)
+    ys = np.arange(min_xy[1] + spacing * 0.5, max_xy[1], spacing)
+    interior = np.zeros((0, 2), dtype=np.float64)
+    if len(xs) > 0 and len(ys) > 0:
+        gx, gy = np.meshgrid(xs, ys)
+        cand = np.column_stack([gx.ravel(), gy.ravel()])
+        # Cap candidate count for huge polygons by coarsening spacing if needed
+        if len(cand) > 25000:
+            scale = float(np.sqrt(len(cand) / 10000.0))
+            xs = np.arange(min_xy[0] + spacing * scale * 0.5, max_xy[0], spacing * scale)
+            ys = np.arange(min_xy[1] + spacing * scale * 0.5, max_xy[1], spacing * scale)
+            gx, gy = np.meshgrid(xs, ys)
+            cand = np.column_stack([gx.ravel(), gy.ravel()])
+        inside = _points_in_polygon(cand, inner_en)
+        if np.any(inside):
+            c_in = cand[inside]
+            d_edge = _min_dist_to_poly_edges(c_in, inner_en)
+            interior = c_in[d_edge >= 0.22]
+    if len(interior) == 0:
+        return inner_en, _ear_clip_polygon(inner_en)
+    all_pts = np.vstack([inner_en, interior])
+    try:
+        simplices = Delaunay(all_pts, qhull_options="Qbb Qc Qz Q12").simplices
+    except Exception:
+        return inner_en, _ear_clip_polygon(inner_en)
+    # Keep triangles strictly inside `inner_en`: test centroid and 3 edge midpoints shrunk slightly inward
+    p0, p1, p2 = all_pts[simplices[:, 0]], all_pts[simplices[:, 1]], all_pts[simplices[:, 2]]
+    cen = (p0 + p1 + p2) / 3.0
+    m01 = 0.45 * p0 + 0.45 * p1 + 0.10 * p2
+    m12 = 0.45 * p1 + 0.45 * p2 + 0.10 * p0
+    m20 = 0.45 * p2 + 0.45 * p0 + 0.10 * p1
+    keep = (
+        _points_in_polygon(cen, inner_en)
+        & _points_in_polygon(m01, inner_en)
+        & _points_in_polygon(m12, inner_en)
+        & _points_in_polygon(m20, inner_en)
+    )
+    tris = simplices[keep]
+    if len(tris) == 0:
+        return inner_en, _ear_clip_polygon(inner_en)
+    return all_pts, tris.astype(np.int64)
+
+
+def _sidewalk_island_profile(profile: str, gutter: bool) -> list[tuple[float, float, str]]:
+    """Cross-section `(offset_inward_m, dz_m, material)` around a closed sidewalk island perimeter (offset 0 = curb face;
+    negative = outside gutter on road; positive = inward across the 15 cm curb top)."""
+    if profile == "a2":
+        curb = [(0.0, 0.0, "sidewalk_curb_1m"), (0.08, 0.06, "sidewalk_curb_1m"), (0.15, 0.06, "sidewalk_curb_1m")]
+    else:
+        curb = [
+            (0.0, 0.0, "sidewalk_curb_1m"),
+            (0.03, 0.14, "sidewalk_curb_1m"),
+            (0.15, 0.14, "sidewalk_curb_1m"),
+        ]
+    if gutter:
+        return [
+            (-0.25, 0.0, "sidewalk_curb_1m"),
+            (-0.015, -0.025, "sidewalk_curb_1m"),
+            *[(o, z - 0.025, m) for o, z, m in curb],
+        ]
+    return curb
+
+
+def _build_free_sidewalk_mesh(
+    line_en: np.ndarray,
+    sg: float,
+    ox: float,
+    oy: float,
+    profile: str,
+    gutter: bool,
+    closed: bool,
+    fill: str,
+    ground_fn,
+) -> tuple[TexturedMesh | None, list[float] | None, dict[str, tuple[np.ndarray, np.ndarray]]]:
+    """Build visual `TexturedMesh` AND driveable collision triangles (world IR coords) for a free/mixed open sidewalk
+    or a closed traffic island (`closed=True`, interior fill `"asphalt" | "concrete" | "grass"`)."""
+    raw = _clean_poly(line_en, closed=closed)
+    if len(raw) < (3 if closed else 2):
+        return None, None, {}
+    if closed and _polygon_signed_area(raw) < 0.0:
+        raw = raw[::-1].copy()
+    smooth = _smooth_polyline_corners(raw, closed=closed, max_cut_m=1.1 if closed else 0.9, passes=3)
+    pts, s_cum = _resample_polyline(smooth, step=0.35, closed=closed)
+    if len(pts) < (3 if closed else 2):
+        return None, None, {}
+    # Closed island: CCW -> sg=+1 points strictly inward; open run: user's side sg
+    dir_sg = 1.0 if closed else sg
+    away = _miter_normals(pts, dir_sg, closed=closed, miter_cap=1.35)
+    z0 = ground_fn(pts)
+    origin_ir = np.array([float(pts[0, 0] - ox), float(z0[0]), float(oy - pts[0, 1])], dtype=np.float64)
+    lift = 0.008 if closed else 0.006  # proud of driveable collision surface (zero Z-fighting, flush feel)
+
+    sec = _sidewalk_island_profile(profile, gutter) if closed else _sidewalk_profile_pts(profile, gutter)
+    if closed:
+        taper = np.ones(len(pts), dtype=np.float64)
+    else:
+        total_len = float(s_cum[-1])
+        taper = np.clip(np.minimum(s_cum, total_len - s_cum) / max(SIDEWALK_TAPER, 0.5), 0.0, 1.0)
+        # Add clean outer back vertical drop skirt so open free sidewalk never shows an open hollow edge
+        top_o, top_z, _ = sec[-1]
+        sec = [*sec, (top_o + 0.02, -0.08, "sidewalk_asphalt")]
+
+    v_cum = [0.0]
+    for j in range(len(sec) - 1):
+        v_cum.append(v_cum[-1] + float(np.hypot(sec[j + 1][0] - sec[j][0], sec[j + 1][1] - sec[j][1])))
+
+    rings_vis = []
+    rings_col = []
+    for off_m, dz_m, _ in sec:
+        en = pts + away * off_m
+        z_base = ground_fn(en) if closed else z0
+        zz_col = z_base + dz_m * taper
+        zz_vis = zz_col + lift
+        rings_vis.append(np.column_stack([en[:, 0] - ox, zz_vis, oy - en[:, 1]]) - origin_ir)
+        rings_col.append(np.column_stack([en[:, 0] - ox, zz_col, oy - en[:, 1]]))
+    rings_vis = np.stack(rings_vis, axis=1)  # (n_pts, n_sec, 3)
+    rings_col = np.stack(rings_col, axis=1)
+
+    pos_l: list[list[float]] = []
+    nrm_l: list[list[float]] = []
+    uv_l: list[list[float]] = []
+    prims: dict[str, list[list[int]]] = {}
+    col_verts: dict[str, list[np.ndarray]] = {}
+    col_tris: dict[str, list[np.ndarray]] = {}
+
+    def add_col_tri(code: str, a3: np.ndarray, b3: np.ndarray, c3: np.ndarray) -> None:
+        cr = np.cross(b3 - a3, c3 - a3)
+        if cr[1] < 0.0:
+            b3, c3 = c3, b3
+            cr = -cr
+        if cr[1] <= 1e-9:
+            return
+        vl = col_verts.setdefault(code, [])
+        tl = col_tris.setdefault(code, [])
+        base = len(vl)
+        vl.extend([a3, b3, c3])
+        tl.append(np.array([base, base + 1, base + 2], dtype=np.int64))
+
+    n_seg = len(pts) if closed else len(pts) - 1
+    for j in range(len(sec) - 1):
+        mat = sec[j][2]
+        do = sec[j + 1][0] - sec[j][0]
+        dz = sec[j + 1][1] - sec[j][1]
+        n_out_o, n_out_z = -dz, do
+        is_back_skirt = (not closed) and (j == len(sec) - 2)
+        for k in range(n_seg):
+            k1 = (k + 1) % len(pts)
+            p00, p10, p11, p01 = rings_vis[k, j], rings_vis[k1, j], rings_vis[k1, j + 1], rings_vis[k, j + 1]
+            aw = 0.5 * (away[k] + away[k1])
+            ref = np.array([aw[0] * n_out_o, n_out_z, -aw[1] * n_out_o], dtype=np.float64)
+            if is_back_skirt:
+                ref = np.array([aw[0], 0.0, -aw[1]], dtype=np.float64)
+            cr = np.cross(p10 - p00, p11 - p00)
+            u0, u1 = float(s_cum[k]), float(s_cum[k + 1])
+            v0, v1 = float(v_cum[j]), float(v_cum[j + 1])
+            if float(np.dot(cr, ref)) < 0.0:
+                q = (p00, p01, p11, p10)
+                if mat == "sidewalk_asphalt":
+                    uvs = [[u0 * 0.5, v0 * 0.5], [u0 * 0.5, v1 * 0.5], [u1 * 0.5, v1 * 0.5], [u1 * 0.5, v0 * 0.5]]
+                else:
+                    uvs = [[u0, v0 * 2.0], [u0, v1 * 2.0], [u1, v1 * 2.0], [u1, v0 * 2.0]]
+                n = np.cross(q[1] - q[0], q[2] - q[0])
+            else:
+                q = (p00, p10, p11, p01)
+                if mat == "sidewalk_asphalt":
+                    uvs = [[u0 * 0.5, v0 * 0.5], [u1 * 0.5, v0 * 0.5], [u1 * 0.5, v1 * 0.5], [u0 * 0.5, v1 * 0.5]]
+                else:
+                    uvs = [[u0, v0 * 2.0], [u1, v0 * 2.0], [u1, v1 * 2.0], [u0, v1 * 2.0]]
+                n = cr
+            ln = float(np.linalg.norm(n)) or 1.0
+            nv = (n / ln).astype(np.float32).tolist()
+            i0 = len(pos_l)
+            pos_l.extend([v.astype(np.float32).tolist() for v in q])
+            nrm_l.extend([nv, nv, nv, nv])
+            uv_l.extend(uvs)
+            tri_list = prims.setdefault(mat, [])
+            tri_list.append([i0, i0 + 1, i0 + 2])
+            tri_list.append([i0, i0 + 2, i0 + 3])
+            if not is_back_skirt:
+                c00, c10, c11, c01 = rings_col[k, j], rings_col[k1, j], rings_col[k1, j + 1], rings_col[k, j + 1]
+                add_col_tri("DitchConcreteHard", c00, c10, c11)
+                add_col_tri("DitchConcreteHard", c00, c11, c01)
+
+    # Closed island interior top deck fill ("asphalt" | "concrete" | "grass")
+    if closed:
+        top_off, top_dz, _ = sec[-1]
+        inner_en = pts + away * top_off
+        # Keep interior polygon valid even on very skinny tips (clamp inward shift if area collapses)
+        if _polygon_signed_area(inner_en) <= 0.05:
+            inner_en = pts.copy()
+        fill_mat = {
+            "asphalt": "sidewalk_asphalt",
+            "concrete": "sidewalk_concrete",
+            "grass": "sidewalk_grass",
+        }.get(fill or "asphalt", "sidewalk_asphalt")
+        fill_col = "GRS+" if fill == "grass" else "DitchConcreteHard"
+        uv_scale = 0.5 if fill_mat != "sidewalk_grass" else 0.4
+        fill_en, f_tris = _triangulate_island_fill(inner_en, spacing=0.70)
+        z_in_col = ground_fn(fill_en) + top_dz
+        z_in_vis = z_in_col + lift
+        p_in_vis = np.column_stack([fill_en[:, 0] - ox, z_in_vis, oy - fill_en[:, 1]]) - origin_ir
+        p_in_col = np.column_stack([fill_en[:, 0] - ox, z_in_col, oy - fill_en[:, 1]])
+        for ia, ib, ic in f_tris:
+            pa, pb, pc = p_in_vis[ia], p_in_vis[ib], p_in_vis[ic]
+            cr = np.cross(pb - pa, pc - pa)
+            if cr[1] < 0.0:
+                pb, pc = pc, pb
+                ib, ic = ic, ib
+                cr = -cr
+            ln = float(np.linalg.norm(cr)) or 1.0
+            nv = (cr / ln).astype(np.float32).tolist()
+            base = len(pos_l)
+            pos_l.extend([pa.astype(np.float32).tolist(), pb.astype(np.float32).tolist(), pc.astype(np.float32).tolist()])
+            nrm_l.extend([nv, nv, nv])
+            uv_l.extend([
+                [float(pa[0] * uv_scale), float(pa[2] * uv_scale)],
+                [float(pb[0] * uv_scale), float(pb[2] * uv_scale)],
+                [float(pc[0] * uv_scale), float(pc[2] * uv_scale)],
+            ])
+            prims.setdefault(fill_mat, []).append([base, base + 1, base + 2])
+            add_col_tri(fill_col, p_in_col[ia], p_in_col[ib], p_in_col[ic])
+
+    mesh = TexturedMesh(
+        positions=np.asarray(pos_l, dtype=np.float32),
+        normals=np.asarray(nrm_l, dtype=np.float32),
+        uvs=np.asarray(uv_l, dtype=np.float32),
+        primitives={k: np.asarray(v, dtype=np.uint32) for k, v in prims.items()},
+    )
+    col_out = {
+        code: (np.asarray(col_verts[code], dtype=np.float64), np.asarray(col_tris[code], dtype=np.int64))
+        for code in col_verts
+        if col_tris.get(code)
+    }
+    return mesh, [round(float(origin_ir[0]), 3), round(float(origin_ir[1]), 3), round(float(origin_ir[2]), 3)], col_out
+
+
+def append_free_sidewalk_collision(
+    pos: np.ndarray,
+    prims: dict[str, np.ndarray],
+    plan: Plan,
+    ground,
+    built,
+    origin: tuple[float, float],
+    surfaces: dict[str, str],
+) -> tuple[np.ndarray, dict[str, np.ndarray]]:
+    """Append driveable collision triangles (`DitchConcreteHard` / `GRS+`) for free/mixed open sidewalks and closed
+    traffic islands into `(pos, prims)` before `collision.glb` is written."""
+    ox, oy = origin
+
+    def on_built(en: np.ndarray) -> np.ndarray:
+        z = ground.sample(en[:, 0], en[:, 1])
+        z = np.where(np.isnan(z), 0.0, z)
+        if built is None:
+            return z
+        on = built.height(en, z)
+        return np.where(np.isnan(on), z, on)
+
+    extra_v: list[np.ndarray] = [pos]
+    out_prims = {k: v.copy() for k, v in prims.items()}
+    v_off = len(pos)
+    terrain_code = surfaces.get("terrain", "GRS+")
+    for r in plan.runs:
+        if r["kind"] != SIDEWALK_KIND or r.get("line_en") is None:
+            continue
+        sg = SIDES[r["side"]]
+        _, _, col_map = _build_free_sidewalk_mesh(
+            np.asarray(r["line_en"], dtype=np.float64),
+            sg,
+            ox,
+            oy,
+            r.get("profile") or "t2",
+            bool(r.get("gutter")),
+            bool(r.get("closed")),
+            r.get("fill") or "asphalt",
+            on_built,
+        )
+        for raw_code, (vv, tt) in col_map.items():
+            code = terrain_code if raw_code == "GRS+" else raw_code
+            extra_v.append(vv.astype(pos.dtype))
+            shifted = tt + v_off
+            out_prims[code] = np.vstack([out_prims[code], shifted]) if code in out_prims else shifted
+            v_off += len(vv)
+    return (np.vstack(extra_v) if len(extra_v) > 1 else pos), out_prims
+
+
 def _build_sidewalk_mesh(
     t: np.ndarray,
     point_fn,
@@ -1363,6 +1876,209 @@ def build_objects(
 
     for sw_idx, r in enumerate(plan.runs):
         if r["kind"] == "ditch":
+            continue
+        if r.get("line_en") is not None:
+            line_en = np.asarray(r["line_en"], dtype=np.float64)
+            closed = bool(r.get("closed"))
+            sg = SIDES[r["side"]]
+            if r["kind"] == SIDEWALK_KIND:
+                sw_mesh, sw_orig, _ = _build_free_sidewalk_mesh(
+                    line_en,
+                    sg,
+                    ox,
+                    oy,
+                    r.get("profile") or "t2",
+                    bool(r.get("gutter")),
+                    closed,
+                    r.get("fill") or "asphalt",
+                    lambda q: on_built(q, np.zeros(len(q), dtype=np.float64)),
+                )
+                if sw_mesh is None or sw_orig is None:
+                    continue
+                tpl = f"{SIDEWALK_TEMPLATE}{sw_idx}"
+                extra_tpls[tpl] = {"on_road": True, **template(tpl, "acr-map-generator sidewalk", [], None, decor=True)}
+                extra_meshes[tpl] = sw_mesh
+                if mat_bank is not None:
+                    mat_bank.register_many(sidewalk_materials())
+                instances.append(
+                    {
+                        "id": f"sidewalk_{r['side']}_{int(r['from_m'])}_{sw_idx}",
+                        "template": tpl,
+                        "kind": "basic",
+                        "tag": None,
+                        "transform": {
+                            "position": sw_orig,
+                            "rotation": [0.0, 0.0, 0.0, 1.0],
+                            "scale": [1.0, 1.0, 1.0],
+                            "matrix": None,
+                        },
+                    }
+                )
+                en_pts = _clean_poly(line_en, closed=closed)
+                if closed and len(en_pts) >= 3:
+                    en_pts = np.vstack([en_pts, en_pts[:1]])
+                if len(en_pts) > 1:
+                    lines.append({**r, "line": en_pts.tolist()})
+                continue
+            if r["kind"] in (TAPE_LINE, BARBED_WIRE, SAFETY_NET):
+                en_pts = _clean_poly(line_en, closed=closed)
+                if closed and len(en_pts) >= 3:
+                    en_pts = np.vstack([en_pts, en_pts[:1]])
+                if len(en_pts) > 1:
+                    lines.append({**r, "line": en_pts.tolist()})
+                continue
+            if r["kind"] == HEDGE_KIND:
+                en, _ = _resample_polyline(line_en, step=HEDGE_STEP, closed=closed)
+                if len(en) < 2:
+                    continue
+                rng = np.random.default_rng(_seed(f"hedge_free {sw_idx}"))
+                names = list(HEDGE_BUSHES)
+                z = on_built(en, np.zeros(len(en), dtype=np.float64)) - HEDGE_SINK
+                wave = 2.0 + 0.5 * np.sin(np.arange(len(en)) * 0.4) + rng.uniform(-0.3, 0.3, len(en))
+                for i, (p_en, zi, target_h) in enumerate(zip(en, z, wave)):
+                    bname = names[int(rng.integers(len(names)))]
+                    _, native_h, _ = HEDGE_BUSHES[bname]
+                    sc = round(float(np.clip(target_h / native_h, 0.65, 1.15)), 3)
+                    tpl = HEDGE_TEMPLATE + bname
+                    used.add(tpl)
+                    instances.append(
+                        {
+                            "id": f"hedge_free_{sw_idx}_{i}",
+                            "template": tpl,
+                            "kind": "basic",
+                            "tag": None,
+                            "transform": {
+                                "position": [round(float(p_en[0] - ox), 3), round(float(zi), 3), round(float(oy - p_en[1]), 3)],
+                                "rotation": yaw_quat(float(rng.uniform(0.0, 2.0 * np.pi))),
+                                "scale": [sc, sc, sc],
+                                "matrix": None,
+                            },
+                        }
+                    )
+                lines.append({**r, "line": en.tolist()})
+                continue
+            if r["kind"] == "rockface":
+                en, _ = _resample_polyline(line_en, step=2.0, closed=closed)
+                if len(en) < 2:
+                    continue
+                rng = np.random.default_rng(_seed(f"rock_free {sw_idx}"))
+                names = list(ROCKS)
+                z = on_built(en, np.zeros(len(en), dtype=np.float64))
+                for i, (p_en, zi) in enumerate(zip(en, z)):
+                    bname = names[int(rng.integers(len(names)))]
+                    rk = ROCKS[bname]
+                    sc = round(float(rng.uniform(0.75, 1.15)), 3)
+                    y = float(zi) - ROCK_SINK * (rk.top - rk.z0) * sc - rk.z0 * sc
+                    tpl = ROCK_TEMPLATE + bname
+                    used.add(tpl)
+                    instances.append(
+                        {
+                            "id": f"rockface_free_{sw_idx}_{i}",
+                            "template": tpl,
+                            "kind": "basic",
+                            "tag": None,
+                            "transform": {
+                                "position": [round(float(p_en[0] - ox), 3), round(y, 3), round(float(oy - p_en[1]), 3)],
+                                "rotation": yaw_quat(float(rng.uniform(0.0, 2.0 * np.pi))),
+                                "scale": [sc, sc, sc],
+                                "matrix": None,
+                            },
+                        }
+                    )
+                lines.append({**r, "line": en.tolist()})
+                continue
+            # LINE_PROPS, guardrail, wall, parapet along free/mixed (open or closed) polyline
+            en_open, s_poly = _resample_polyline(line_en, step=FINE, closed=closed)
+            if len(en_open) < 2:
+                continue
+            away_v = _miter_normals(en_open, sg, closed=closed, miter_cap=1.5)
+            away_v /= np.maximum(np.hypot(away_v[:, 0], away_v[:, 1]), 1e-9)[:, None]
+            en = np.vstack([en_open, en_open[:1]]) if closed else en_open
+            away = np.vstack([away_v, away_v[:1]]) if closed else away_v
+            away3 = np.column_stack([away[:, 0], np.zeros(len(away)), -away[:, 1]])
+            if r["kind"] in LINE_PROPS:
+                lp = LINE_PROPS[r["kind"]]
+                tpl = LINE_TEMPLATE + r["kind"]
+                used.add(tpl)
+                z = feet_height(lambda q: on_built(q, np.zeros(len(q), dtype=np.float64)), en, away, lp.feet)
+                p = ir(en, z - lp.sink)
+                cut = pieces(en, lp.seg)
+                for i, (ia, ib) in enumerate(cut):
+                    instances.append(
+                        {
+                            "id": f"{r['kind']}_free_{sw_idx}_{i}",
+                            "template": tpl,
+                            "kind": "basic",
+                            "tag": None,
+                            "transform": piece_transform(p[ia], p[ib], away3[ia : ib + 1].mean(axis=0), lp.seg),
+                        }
+                    )
+                if lp.post:
+                    used.add(tpl + POST_TEMPLATE)
+                    ends = [cut[0][0], *(ib for _, ib in cut)]
+                    if closed and len(ends) > 1:
+                        ends = ends[:-1]
+                    for i, k in enumerate(ends):
+                        instances.append(
+                            {
+                                "id": f"{r['kind']}_free_{sw_idx}_post_{i}",
+                                "template": tpl + POST_TEMPLATE,
+                                "kind": "basic",
+                                "tag": None,
+                                "transform": post_transform(p[k], en[max(k - 1, 0)], en[min(k + 1, len(en) - 1)]),
+                            }
+                        )
+                lines.append({**r, "line": en.tolist()})
+                continue
+            guard = r["kind"] == "guardrail"
+            seg, tpl, sink_v = {
+                "guardrail": (GUARD_SEG, GUARD_TEMPLATE, 0.0),
+                "wall": (WALL_SEG, WALL_TEMPLATE, WALL_SINK),
+                "parapet": (PARAPET_SEG, PARAPET_TEMPLATE, PARAPET_SINK),
+            }[r["kind"]]
+            used.add(tpl)
+            z_g = on_built(en, np.zeros(len(en), dtype=np.float64))
+            if guard:
+                total_p = float(s_poly[-1])
+                ramp = min(GUARD_RAMP, total_p / 3) if not closed else 0.0
+                if ramp > 0.0:
+                    sp = s_poly if not closed else s_poly
+                    sd = np.clip((ramp - sp) / ramp, 0, 1) + np.clip((sp - (total_p - ramp)) / ramp, 0, 1)
+                    z = z_g + SHOULDER_DZ - GUARD_RAMP_DROP * sd
+                else:
+                    z = z_g + SHOULDER_DZ
+                p = ir(en, z)
+                for i, (ia, ib) in enumerate(pieces(en, seg)):
+                    instances.append(
+                        {
+                            "id": f"guardrail_free_{sw_idx}_{i}",
+                            "template": tpl,
+                            "kind": "basic",
+                            "tag": None,
+                            "transform": piece_transform(p[ia], p[ib], away3[ia : ib + 1].mean(axis=0), seg, 1.0),
+                        }
+                    )
+            else:
+                tall_h = PARAPET_HEIGHT if r["kind"] == "parapet" else 1.8
+                p = ir(en, z_g + tall_h)
+                for i, (ia, ib) in enumerate(pieces(en, seg)):
+                    x_v = p[ib] - p[ia]
+                    x_v = x_v / max(float(np.linalg.norm(x_v)), 1e-9)
+                    up_v = np.array([0.0, 1.0, 0.0]) - x_v * x_v[1]
+                    up_v /= max(float(np.linalg.norm(up_v)), 1e-9)
+                    tall_s = round(float((tall_h + sink_v) / max(up_v[1], 0.2)), 3)
+                    instances.append(
+                        {
+                            "id": f"{r['kind']}_free_{sw_idx}_{i}",
+                            "template": tpl,
+                            "kind": "basic",
+                            "tag": None,
+                            "transform": piece_transform(
+                                p[ia] - tall_s * up_v, p[ib] - tall_s * up_v, away3[ia : ib + 1].mean(axis=0), seg, tall_s
+                            ),
+                        }
+                    )
+            lines.append({**r, "line": en.tolist()})
             continue
         if r["kind"] == SIDEWALK_KIND:
             a, b = max(r["from_m"], s0), min(r["to_m"], s1)
@@ -1608,7 +2324,7 @@ def build_objects(
         "templates": tpls,
         "instances": instances,
         "runs": [
-            {k: (round(v - s0, 1) if k in ("from_m", "to_m") else v) for k, v in r.items() if k != "line"}
+            {k: (round(v - s0, 1) if k in ("from_m", "to_m") else v) for k, v in r.items() if k not in ("line", "line_en")}
             for r in lines
         ],
     }
@@ -1621,7 +2337,7 @@ def write_preview(path: Path, crs: str, plan: Plan, lines: list[dict], cl: np.nd
     feats = [
         {
             "type": "Feature",
-            "properties": {k: v for k, v in r.items() if k != "line"},
+            "properties": {k: v for k, v in r.items() if k not in ("line", "line_en")},
             "geometry": {"type": "LineString", "coordinates": np.round(r["line"], 2).tolist()},
         }
         for r in lines
@@ -1629,14 +2345,15 @@ def write_preview(path: Path, crs: str, plan: Plan, lines: list[dict], cl: np.nd
     left = left_normals(cl)
     hws = _half_widths(hw)
     for r in plan.runs:
-        if r["kind"] not in ("ditch", SIDEWALK_KIND):
+        if r["kind"] not in ("ditch", SIDEWALK_KIND) or r.get("line_en") is not None:
             continue
         k = (plan.s >= r["from_m"]) & (plan.s <= r["to_m"])
         sg = SIDES[r["side"]]
         off = VERGE_MID if r["kind"] == "ditch" else SIDEWALK_CURB_W + 0.5
         xy = cl[k, :2] + left[k] * (sg * (hws[r["side"]][k] + off))[:, None]
         if len(xy) > 1:
-            props = {**r, "depth_m": round(float(plan.ditch_depth[r["side"]][k].mean()), 2)} if r["kind"] == "ditch" else r
+            base_props = {k2: v2 for k2, v2 in r.items() if k2 not in ("line", "line_en")}
+            props = {**base_props, "depth_m": round(float(plan.ditch_depth[r["side"]][k].mean()), 2)} if r["kind"] == "ditch" else base_props
             feats.append(
                 {
                     "type": "Feature",
@@ -1656,7 +2373,8 @@ def write_preview(path: Path, crs: str, plan: Plan, lines: list[dict], cl: np.nd
 
 
 def _metres(stage, cl: np.ndarray, s: np.ndarray) -> list[tuple[float, float, float]]:
-    """Per stage-file run: (from_m, to_m) along cl and the further end's distance from it."""
+    """Per stage-file run: (from_m, to_m) along cl and distance from it (further end for road runs, nearest vertex
+    for free/mixed polylines)."""
     from pyproj import Transformer
 
     runs = stage.config.roadside.runs or []
@@ -1670,28 +2388,43 @@ def _metres(stage, cl: np.ndarray, s: np.ndarray) -> list[tuple[float, float, fl
     # at, and one just short of it would leave that sample out of the run
     j = np.clip(np.searchsorted(s, m), 1, len(s) - 1)
     m = np.where(m - s[j - 1] < s[j] - m, s[j - 1], s[j])
-    return [
-        (float(min(m[2 * i], m[2 * i + 1])), float(max(m[2 * i], m[2 * i + 1])), float(max(d[2 * i], d[2 * i + 1])))
-        for i in range(len(runs))
-    ]
+    out: list[tuple[float, float, float]] = []
+    for i, r in enumerate(runs):
+        if r.line:
+            pts = np.asarray(r.line, dtype=float)
+            lx, ly = t.transform(pts[:, 0], pts[:, 1])
+            lm, _, ld = along(cl, s, np.column_stack([lx, ly]))
+            out.append((float(lm.min()), float(lm.max()), float(ld.min())))
+        else:
+            out.append((float(min(m[2 * i], m[2 * i + 1])), float(max(m[2 * i], m[2 * i + 1])), float(max(d[2 * i], d[2 * i + 1]))))
+    return out
 
 
 def runs_in_metres(stage, cl: np.ndarray, s: np.ndarray) -> tuple[list[dict], list[str]]:
-    """The stage file's placed runs as {kind, side, from_m, to_m, depth_m, finish, offset_m, color, poles} along cl, and a note for each one left out (an end
-    further than MAX_OFF_M from the road: the line moved a lot since they were placed)."""
+    """The stage file's placed runs as {kind, side, from_m, to_m, ...} along cl, and a note for each one left out
+    (an end further than MAX_OFF_M from the road, or a free polyline further than 200 m)."""
+    from pyproj import Transformer
+
     from ..core.placement import MAX_OFF_M
 
+    runs = stage.config.roadside.runs or []
+    t = Transformer.from_crs("EPSG:4326", stage.area.crs, always_xy=True) if any(r.line for r in runs) else None
     out, skipped = [], []
-    for r, (a, b, far) in zip(stage.config.roadside.runs or [], _metres(stage, cl, s)):
-        if far > MAX_OFF_M:
+    for r, (a, b, far) in zip(runs, _metres(stage, cl, s)):
+        lim = 200.0 if r.line else MAX_OFF_M
+        if far > lim:
             skipped.append(f"{r.kind} on the {r.side} ({far:.0f} m from the road)")
         else:
-            out.append(
-                {
-                    "kind": r.kind, "side": r.side, "from_m": a, "to_m": b, "depth_m": r.depth_m, "finish": r.finish,
-                    "offset_m": r.offset_m, "color": r.color, "poles": r.poles, "profile": r.profile, "gutter": r.gutter,
-                }
-            )
+            entry = {
+                "kind": r.kind, "side": r.side, "from_m": a, "to_m": b, "depth_m": r.depth_m, "finish": r.finish,
+                "offset_m": r.offset_m, "color": r.color, "poles": r.poles, "profile": r.profile, "gutter": r.gutter,
+                "fill": r.fill, "closed": r.closed,
+            }
+            if r.line and t is not None:
+                pts = np.asarray(r.line, dtype=float)
+                lx, ly = t.transform(pts[:, 0], pts[:, 1])
+                entry["line_en"] = np.column_stack([lx, ly])
+            out.append(entry)
     return out, skipped
 
 
@@ -1729,6 +2462,21 @@ def tape_lines(stage, cl: np.ndarray, hw, s: np.ndarray, s0: float, s1: float) -
     (rally_objects.build; run: the index among them)."""
     out = []
     for i, r in enumerate(runs_in_metres(stage, cl, s)[0] if stage.config.roadside.runs else []):
+        if r.get("line_en") is not None:
+            if r["to_m"] < s0 or r["from_m"] > s1:
+                continue
+            line = _clean_poly(r["line_en"], closed=bool(r.get("closed")))
+            if r.get("closed") and len(line) >= 3:
+                line = np.vstack([line, line[:1]])
+            if len(line) <= 1:
+                continue
+            if r["kind"] == TAPE_LINE:
+                out.append({"kind": "tape", "line": line, "color": r["color"]})
+            elif r["kind"] == BARBED_WIRE:
+                out.append({"kind": BARBED_WIRE, "line": line, "poles": r["poles"] or "branch", "run": i})
+            elif r["kind"] == SAFETY_NET:
+                out.append({"kind": SAFETY_NET, "line": line, "run": i})
+            continue
         a, b = max(r["from_m"], s0), min(r["to_m"], s1)
         if r["kind"] == TAPE_LINE and b > a:
             line = tape_points(cl, hw, s, r["side"], a, b, r["offset_m"])
@@ -1855,7 +2603,13 @@ def roadside_view(stage) -> dict:
         from ..core.placement import MAX_OFF_M
 
         out["runs"] = [  # the stage file's order: an edit names a run by its index
-            {"i": i, **r.model_dump(), "from_m": round(a, 1), "to_m": round(b, 1), "off_road": far > MAX_OFF_M}
+            {
+                "i": i,
+                **r.model_dump(),
+                "from_m": round(a, 1),
+                "to_m": round(b, 1),
+                "off_road": far > (200.0 if r.line else MAX_OFF_M),
+            }
             for i, (r, (a, b, far)) in enumerate(zip(rs.runs, _metres(stage, c["cl"], c["s"])))
         ]
     return out

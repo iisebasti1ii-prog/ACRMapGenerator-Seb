@@ -34,6 +34,40 @@ internal static partial class Visuals
         return File.Exists(file) ? dr2.TextureFromFile(file, texName, linear) : null;
     }
 
+    /// Cook any custom vehicle livery entries (`vehicle_livery` in custom_materials.json) into real UE MaterialInstanceConstant
+    /// packages cloned from `ambulance_mic_template`, returning ("custom:<name>" -> cookedPath, cookedPath -> vanillaTemplate).
+    static (Dictionary<string, string>? slotMap, Dictionary<string, string>? tplMap) CookVehicleLiveries(
+        StageBuild.Ir ir, Dictionary<string, JsonObject>? customMats, Dr2Materials? dr2, Toml cfg)
+    {
+        if (customMats is null || dr2 is null) return (null, null);
+        Dictionary<string, string>? slotMap = null;
+        Dictionary<string, string>? tplMap = null;
+        foreach (var (name, spec) in customMats)
+        {
+            if (spec["vehicle_livery"] is not JsonValue lv || string.IsNullOrWhiteSpace(lv.GetValue<string>()))
+                continue;
+            var clean = "veh_" + name;
+            var m01 = ResolveCustomTex(ir, dr2, spec, "mask_01", clean + "_id01", linear: true);
+            var m02 = ResolveCustomTex(ir, dr2, spec, "mask_02", clean + "_id02", linear: true);
+            if (m01 is null || m02 is null) continue;
+            var colors = new Dictionary<string, float[]>(StringComparer.Ordinal);
+            if (spec["colors"] is JsonObject colObj)
+            {
+                foreach (var (pk, pv) in colObj)
+                {
+                    if (pv is JsonArray arr && arr.Count >= 4)
+                        colors[pk] = [arr[0]!.GetValue<float>(), arr[1]!.GetValue<float>(), arr[2]!.GetValue<float>(), arr[3]!.GetValue<float>()];
+                }
+            }
+            var cookedPath = dr2.VehicleLiveryMic(clean, m01, m02, colors);
+            slotMap ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            tplMap ??= new Dictionary<string, string>(StringComparer.Ordinal);
+            slotMap["custom:" + name] = cookedPath;
+            tplMap[cookedPath] = cfg.Str("dr2_textures", "ambulance_mic_template");
+        }
+        return (slotMap, tplMap);
+    }
+
     static void AddCustomMaterialSections(
         StageBuild.Ir ir, Dictionary<string, JsonObject>? customMats, Dictionary<string, ProcMesh.Section> objSecs,
         List<ProcMesh.Section> sections, List<int> mats, JsonArray sectionNames, Dr2Materials? dr2,

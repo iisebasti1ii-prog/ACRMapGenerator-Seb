@@ -50,6 +50,7 @@ from .files import read_line
 from .planting import PlantingConfig
 from .rally import DRIVE_KINDS, MAX_OBJECTS, RallyConfig, RallyObject
 from .replay import ReplayConfig
+from .road_feel import RoadFeelConfig
 from .surfaces import (  # noqa: F401  ROAD_AUTO: re-exported (the app reads it from here)
     CATEGORIES,
     LOOK_SURFACES,
@@ -447,9 +448,15 @@ class RoadsideRun(_Strict):
     offset_m: float | None = Field(default=None, ge=0.0, le=10.0)
     color: Literal["red", "green"] | None = None  # the tape only: all of it this (None: red and white)
     poles: Literal["branch", "post"] | None = None  # the barbed wire only: what it is strung on (None: branches)
-    # sidewalks only: NF P 98-302 curb profile ("t2": 14 cm, "a2": 6 cm mountable) and optional CS2 concrete gutter
+    # sidewalks only: NF P 98-302 curb profile ("t2": 14 cm, "a2": 6 cm mountable), optional CS2 concrete gutter,
+    # and interior fill material for closed traffic islands ("asphalt" default, "concrete", "grass")
     profile: Literal["t2", "a2"] | None = None
     gutter: bool | None = None
+    fill: Literal["asphalt", "concrete", "grass"] | None = None
+    # optional mixed/free 2D polyline ([lon, lat], >= 2 pts; >= 3 when closed=True) for runs that leave the road edge
+    # or form a closed loop (e.g. a traffic island / îlot)
+    line: list[tuple[float, float]] | None = None
+    closed: bool | None = None
 
     @model_validator(mode="after")
     def _how_far(self):
@@ -457,8 +464,16 @@ class RoadsideRun(_Strict):
             raise ValueError(f"{self.kind} has no color: only tape_line")
         if self.poles is not None and self.kind != "barbed_wire":
             raise ValueError(f"{self.kind} has no poles: only barbed_wire")
-        if (self.profile is not None or self.gutter is not None) and self.kind != "sidewalk":
-            raise ValueError(f"{self.kind} has no profile/gutter: only sidewalk")
+        if (self.profile is not None or self.gutter is not None or self.fill is not None) and self.kind != "sidewalk":
+            raise ValueError(f"{self.kind} has no profile/gutter/fill: only sidewalk")
+        if self.line is not None:
+            if self.kind == "ditch":
+                raise ValueError("ditch runs must follow the road (no free line)")
+            need = 3 if self.closed else 2
+            if len(self.line) < need:
+                raise ValueError(f"{self.kind}: line needs at least {need} points")
+        elif self.closed:
+            raise ValueError(f"{self.kind}: closed requires line")
         if self.offset_m is not None:
             if self.kind == "tape_line":
                 self.offset_m = min(self.offset_m, TAPE_MOST)
@@ -804,6 +819,7 @@ class StageConfig(_Strict):
     rally: RallyConfig = RallyConfig()  # the rally day: signs, tape, spectators (on by default; core/rally.py)
     service_park: ServiceParkConfig = ServiceParkConfig()  # manual service park style, position and heading
     terrain_edits: TerrainEditsConfig = TerrainEditsConfig()  # manual surface zones & terrain sculpting patches
+    road_feel: RoadFeelConfig = RoadFeelConfig()  # physical road micro-relief & FFB (LiDAR, crown/ruts, grain, defects)
 
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
 
@@ -1464,9 +1480,12 @@ def roadside_block(rs: dict) -> str:
             # a ditch's own depth and lining, a line's own distance from the road, when set
             extra = "".join(
                 f", {k} = {lit(r[k])}"
-                for k in ("depth_m", "finish", "offset_m", "color", "poles", "profile", "gutter")
+                for k in ("depth_m", "finish", "offset_m", "color", "poles", "profile", "gutter", "fill", "closed")
                 if r.get(k) is not None
             )
+            if r.get("line"):
+                pts_txt = ", ".join(f"[{p[0]:.7f}, {p[1]:.7f}]" for p in r["line"])
+                extra += f", line = [{pts_txt}]"
             block += f'  {{ kind = "{r["kind"]}", side = "{r["side"]}", {ends}{extra} }},\n'
         block += "]\n" if runs else ""
     return block + "\n"
@@ -1945,6 +1964,7 @@ TERRAIN_TABLES = (
     "replay",
     "service_park",
     "terrain_edits",
+    "road_feel",
 )  # the stage file's tables the Terrain step edits
 
 

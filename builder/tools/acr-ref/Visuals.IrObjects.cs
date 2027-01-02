@@ -17,7 +17,8 @@ internal static partial class Visuals
     static (Dictionary<string, ProcMesh.Section> secs, JsonObject rep, Dictionary<string, string> acrMatClass, bool gameGates) BuildObjects(
         LegacyPackage cell, int e, StageBuild.Ir ir, StageBuild.Placement pl, Toml cfg, Options opt, ObjectColliders.Result objects,
         Func<Splines.V3, bool> inPhysicsBounds, Func<string, bool>? dr2Materials, Func<CUE4Parse.FileProvider.DefaultFileProvider>? openGame,
-        List<ProcMesh.Section> sections, ProcMesh.Section? vista, Func<string, bool>? customMaterials = null)
+        List<ProcMesh.Section> sections, ProcMesh.Section? vista, Func<string, bool>? customMaterials = null,
+        Dictionary<string, string>? customGameMats = null, Dictionary<string, string>? customGameMatTpls = null)
     {
         long room = ExportRoom(cell, e);
         CUE4Parse.FileProvider.DefaultFileProvider? provider = null;
@@ -32,7 +33,11 @@ internal static partial class Visuals
         // by reference only for IRs from other producers (Ir.FromProducer): a DR2 stage (mods/stage/build.ps1) keeps its
         // copies and its posts and banner, whatever config/visuals.toml says
         var byRef = gameMesh is not null && ir.FromProducer && GameMeshInstances.Enabled(cfg) ? new GameMeshInstances(Game) : null;
-        if (byRef is not null) byRef.Cull = GameMeshInstances.CoverCull(cfg);   // fork extension: GameMeshInstances.Cull.cs
+        if (byRef is not null)
+        {
+            byRef.Cull = GameMeshInstances.CoverCull(cfg);   // fork extension: GameMeshInstances.Cull.cs
+            byRef.CustomMaterialTemplates = customGameMatTpls;   // fork extension: VehicleLiveryMic
+        }
         byRef?.KnockOver(ir.Objects);   // fork extension: GameMeshInstances.KnockOver.cs
         byRef?.CustomData(ir.Objects);   // fork extension: GameMeshInstances.CustomData.cs
         try
@@ -40,7 +45,8 @@ internal static partial class Visuals
             VisualObjects.RoadRefusal? road = null;   // fork extension: Visuals.DriveObjects.cs
             long before = sections.Sum(ProcMesh.SectionBytes) + (vista is not null ? ProcMesh.SectionBytes(vista) : 0);
             var (objSecs, objRep) = VisualObjects.Build(ir, pl, cfg, objects, inPhysicsBounds, opt.Vegetation, opt.Canopies,
-                                                        dr2Materials, gameMesh, byRef, decorRoom: room - before, roadRefusal: r => road = r, customMaterials: customMaterials);
+                                                        dr2Materials, gameMesh, byRef, decorRoom: room - before, roadRefusal: r => road = r,
+                                                        customMaterials: customMaterials, customGameMats: customGameMats);
             // the ground under the gantries' legs: the sections so far but the dummy, posts and gates (Visuals.Build:
             // dummy, terrain, road, posts, gates, then the ground tiles and road looks)
             bool gameGates = byRef is not null && GameGatesOn(cfg) &&
@@ -48,7 +54,7 @@ internal static partial class Visuals
                              AddGameGates(byRef, ir, pl, cfg, objRep, sections.Where((_, i) => i is 1 or 2 or >= 5).ToList()));
             if (ir.Drives is { } own)   // fork extension: Visuals.DriveObjects.cs
             {
-                AddDriveObjects(own, byRef is null ? null : () => new GameMeshInstances(Game) { Cull = byRef.Cull },
+                AddDriveObjects(own, byRef is null ? null : () => new GameMeshInstances(Game) { Cull = byRef.Cull, CustomMaterialTemplates = customGameMatTpls },
                                 "nothing is placed by reference ([objects] game_mesh_by_reference off, or no game meshes in this build)",
                                 pl, inPhysicsBounds, road!, sections.Where((_, i) => i is 1 or 2 or >= 5).ToList());
                 if (own.Any(d => d.ObjectsReport is not null))

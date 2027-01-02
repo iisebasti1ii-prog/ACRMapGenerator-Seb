@@ -631,6 +631,8 @@ STEPS: list[Step] = [
             (
                 "export/package.py",
                 "export/terrain_mesh.py",
+                "core/road_feel.py",
+                "export/road_surface_feel.py",
                 "core/terrain_edits.py",
                 "export/terrain_edits.py",
                 "export/sculpt.py",
@@ -666,6 +668,7 @@ STEPS: list[Step] = [
                 if not st.config.terrain_edits.empty
                 else {}
             ),
+            "road_feel": st.config.road_feel.model_dump(),
             **({"sculpt_3d": sf} if (sf := _sculpt_fingerprint(st)) else {}),
             # the builder places the game's meshes by reference: the scenery's caps (export/scenery.caps)
             "game_mesh_by_reference": _by_reference(),
@@ -699,6 +702,8 @@ STEPS: list[Step] = [
                 "core/laz.py",
                 "export/game_assets.py",
                 "export/terrain_mesh.py",
+                "core/road_feel.py",
+                "export/road_surface_feel.py",
                 "core/terrain_edits.py",
                 "export/terrain_edits.py",
                 "export/sculpt.py",

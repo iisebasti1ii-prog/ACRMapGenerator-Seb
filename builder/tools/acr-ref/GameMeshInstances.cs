@@ -57,6 +57,8 @@ internal sealed partial class GameMeshInstances   // partial: GameMeshInstances.
     readonly Func<DefaultFileProvider> _game;
     readonly Dictionary<string, MeshInfo> _meshes = new();
     readonly Dictionary<string, (bool ok, string cls, string why)> _materials = new();
+    /// fork extension (VehicleLiveryMic): cooked custom MIC package path -> vanilla template MIC path to inspect for instancing/class.
+    public Dictionary<string, string>? CustomMaterialTemplates { get; set; }
     readonly SortedDictionary<(string mesh, string material), List<Instance>> _groups = new();
     readonly SortedDictionary<string, int> _refused = new();
     public double MaxVertexDeviationCm;   // VisualObjects: copied vertices vs matrix x mesh vertices
@@ -145,7 +147,8 @@ internal sealed partial class GameMeshInstances   // partial: GameMeshInstances.
     (bool ok, string cls, string why) Material(string path)
     {
         if (_materials.TryGetValue(path, out var known)) return known;
-        UMaterialInterface? cur = _game().LoadPackage(GameMesh.PackagePath(path)).GetExports().OfType<UMaterialInterface>().FirstOrDefault();
+        var lookup = CustomMaterialTemplates is not null && CustomMaterialTemplates.TryGetValue(path, out var tpl) ? tpl : path;
+        UMaterialInterface? cur = _game().LoadPackage(GameMesh.PackagePath(lookup)).GetExports().OfType<UMaterialInterface>().FirstOrDefault();
         string cls = cur?.Class?.Name.Text ?? "MaterialInstanceConstant";
         var chain = new List<string>();
         for (int guard = 0; cur is UMaterialInstance mi && guard < 16; guard++)

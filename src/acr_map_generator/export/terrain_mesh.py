@@ -423,6 +423,7 @@ def build_tiles(
     road_lines: RoadLines | None = None,
     banks: tuple[np.ndarray, np.ndarray] | None = None,
     sidewalk_spec: tuple[tuple[np.ndarray, np.ndarray], tuple[np.ndarray, np.ndarray]] | None = None,
+    road_feel=None,
 ) -> list[Tile]:
     """centre_xy: centreline in the stage frame (X, Y). half_width: road half width per centreline
     vertex (or one value), or (left, right): m from the line to each edge, left and right of travel. Per-centreline-
@@ -583,21 +584,32 @@ def build_tiles(
     x_hi, y_hi = np.floor(x_hi / g) * g, np.floor(y_hi / g) * g
 
     # Road ribbon (global), then filtered where rows from both sides of a hairpin overlap
-    st, rxy = resample(centre_xy, RIBBON_STEP, s)
+    rf_active = road_feel is not None and road_feel.active
+    rib_step = float(road_feel.ribbon_step) if rf_active else RIBBON_STEP
+    st, rxy = resample(centre_xy, rib_step, s)
     nrm = -left_normals(rxy, y_south=True)
     # nrm is the right of travel in the stage frame (Y south): negative offsets are on the left
     hl_st, hr_st = np.interp(st, s, hl)[:, None], np.interp(st, s, hr)[:, None]
     # the road's columns across it, offsets from the line (left negative): its edges, halves and the line; with
-    # painted lines also both sides of each line (the centre one in the road's middle)
+    # painted lines also both sides of each line (the centre one in the road's middle); with active road_feel also
+    # intermediate wheel-track columns so crown, wheel ruts and L/R-asymmetric micro-bumps resolve cleanly in physics
     if road_lines is None:
-        road_offs = np.hstack([-hl_st, -0.5 * hl_st, 0.0 * hl_st, 0.5 * hr_st, hr_st])
+        if rf_active:
+            road_offs = np.hstack([
+                -hl_st, -0.75 * hl_st, -0.5 * hl_st, -0.25 * hl_st, 0.0 * hl_st,
+                0.25 * hr_st, 0.5 * hr_st, 0.75 * hr_st, hr_st,
+            ])
+        else:
+            road_offs = np.hstack([-hl_st, -0.5 * hl_st, 0.0 * hl_st, 0.5 * hr_st, hr_st])
     else:
         i0, lw, mid = road_lines.inset, road_lines.width, (hr_st - hl_st) / 2
-        road_offs = np.sort(
-            np.hstack([-hl_st, -hl_st + i0, -hl_st + i0 + lw, -0.5 * hl_st, mid - lw / 2, mid + lw / 2, 0.5 * hr_st,
-                       hr_st - i0 - lw, hr_st - i0, hr_st]),
-            axis=1,
-        )  # fmt: skip
+        cols_rl = [
+            -hl_st, -hl_st + i0, -hl_st + i0 + lw, -0.5 * hl_st, mid - lw / 2, mid + lw / 2, 0.5 * hr_st,
+            hr_st - i0 - lw, hr_st - i0, hr_st,
+        ]
+        if rf_active:
+            cols_rl.extend([-0.25 * hl_st, 0.25 * hr_st])
+        road_offs = np.sort(np.hstack(cols_rl), axis=1)
     n_road = road_offs.shape[1]
     strip_st = None if edge_strip is None else [np.interp(st, s, np.broadcast_to(v, (len(s),))) for v in edge_strip]
     profiles = verge_mid
@@ -644,13 +656,46 @@ def build_tiles(
     road_col = np.r_[np.zeros(n_side, bool), np.ones(n_road, bool), np.zeros(n_side, bool)]
     px = rxy[:, 0:1] + nrm[:, 0:1] * offs
     py = rxy[:, 1:2] + nrm[:, 1:2] * offs
-    pz = _smooth_rows(height(px, py) + np.interp(st, s, zc)[:, None], ROAD_Z_SIGMA / RIBBON_STEP)
+    pz = _smooth_rows(height(px, py) + np.interp(st, s, zc)[:, None], ROAD_Z_SIGMA / rib_step)
     rib = np.column_stack([px.ravel(), py.ravel(), pz.ravel()])
     nc = offs.shape[1]
     dist_rib, j_rib = tree.query(rib[:, :2])
-    if deck:  # road rows (not verges) sit exactly on the planar deck
+    if deck:  # road rows (not verges) sit on the planar deck + optional physical road micro-relief (FFB)
         on_road = np.tile(road_col, len(rxy))
-        rib[on_road, 2] = deck_height(rib[on_road, :2], j_rib[on_road])
+        z_deck = deck_height(rib[on_road, :2], j_rib[on_road])
+        if rf_active:
+            from .road_surface_feel import compute_road_relief
+
+            sw_l = sw_r = None
+            if profiles is not None:
+                k_sw = nearest_vertex(s, st)
+                dz_l = np.asarray(profiles[0].dz, dtype=float)[k_sw]
+                dz_r = np.asarray(profiles[1].dz, dtype=float)[k_sw]
+                sw_l = ~np.isnan(dz_l) & (dz_l > SIDEWALK_ABOVE)
+                sw_r = ~np.isnan(dz_r) & (dz_r > SIDEWALK_ABOVE)
+            z_planar_2d = z_deck.reshape(len(rxy), n_road)
+            dz_rf, rf_stats = compute_road_relief(
+                road_feel,
+                st,
+                road_offs,
+                hl_st,
+                hr_st,
+                px[:, n_side : n_side + n_road],
+                py[:, n_side : n_side + n_road],
+                z_planar_2d,
+                frame.to_proj,
+                sw_left=sw_l,
+                sw_right=sw_r,
+            )
+            z_deck = (z_planar_2d + dz_rf).ravel()
+            print(
+                f"  road feel ({road_feel.config.preset} x{road_feel.config.intensity:.2f}, {rib_step:.2f} m): "
+                f"RMS {rf_stats['total_rms_mm']:.1f} mm "
+                f"(LiDAR {rf_stats['lidar_rms_mm']:.1f}, profile {rf_stats['profile_rms_mm']:.1f}, "
+                f"grain {rf_stats['grain_rms_mm']:.1f}, defects {rf_stats['defects_rms_mm']:.1f}; "
+                f"max {rf_stats['max_abs_mm']:.1f} mm)"
+            )
+        rib[on_road, 2] = z_deck
     if profiles is not None:  # verge rows from the edge (deck) and the outer verge row (terrain)
         z2 = rib[:, 2].reshape(len(rxy), nc)
         for side_idx, (v, cols, c_edge, c_out) in enumerate((
@@ -692,7 +737,7 @@ def build_tiles(
         o = d - half_at(p, j)
         k = np.flatnonzero((o < VERGE) & ~past_end(p, j))
         along = t[j[k]] + rel[k, 1] * left[k, 0] - rel[k, 0] * left[k, 1]
-        r = np.clip(along / RIBBON_STEP, 0, len(rxy) - 1 - 1e-9)
+        r = np.clip(along / rib_step, 0, len(rxy) - 1 - 1e-9)
         r0 = r.astype(np.int64)
         zz = rib[: len(rxy) * nc, 2].reshape(len(rxy), nc)
         got = []

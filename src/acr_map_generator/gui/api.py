@@ -828,6 +828,16 @@ class Api:
         return self._session.set_terrain_edits(key, change)
 
     @_safe
+    def road_feel(self, key: str) -> dict:
+        """The Terrain step's physical road-surface micro-relief / FFB config."""
+        return self._session.road_feel(key)
+
+    @_safe
+    def set_road_feel(self, key: str, change: dict) -> dict:
+        """Update [road_feel] keys in the stage's Terrain draft."""
+        return self._session.set_road_feel(key, change)
+
+    @_safe
     def sculpt_info(self, key: str) -> dict:
         """Summary of the stage's 3D terrain sculpt map (<stage>.sculpt.npz)."""
         return self._session.sculpt_info(key)

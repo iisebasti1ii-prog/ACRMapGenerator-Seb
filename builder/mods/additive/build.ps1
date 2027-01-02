@@ -1,4 +1,4 @@
-<#
+﻿<#
 .SYNOPSIS
   Builds additive stage containers: one registry (merged menu tables) plus one container per stage under its own
   package paths, so ported stages appear next to the vanilla ones (docs/additive-plan.md).
@@ -211,6 +211,10 @@ function Build-PortedStage($s, [string]$legacy, [string]$vanillaGame, [string]$a
     $nativeGround = if ($irMode) { New-NativeGroundConfig $s $root $work $idLower } else { $null }
     if ($nativeGround) { $sbArgs += @('--visuals-native-ground', $nativeGround); Confirm-ReliefTemplate $stageLegacy $Retoc $paks; 'edge_mic_template', 'edge_road_mic_template', 'ground_mic_template' | ForEach-Object { Confirm-ReliefTemplate $stageLegacy $Retoc $paks $_ } }   # fork extension: the templates of the ground's materials
     elseif (Test-Path $bake) { $sbArgs += @('--visuals-ground-bake', $bake) }
+    $customMatsFile = Join-Path $ir 'render\custom_materials.json'
+    if ((Test-Path $customMatsFile) -and ((Get-Content -Raw $customMatsFile) -match '"vehicle_livery"')) {
+        Confirm-ReliefTemplate $stageLegacy $Retoc $paks 'ambulance_mic_template'
+    }
     Run $acrRef @sbArgs
 
     $overlay = Join-Path $work "overlay-$idLower"
